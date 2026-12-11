@@ -4,7 +4,7 @@ set -euo pipefail
 
 NDK=${ANDROID_NDK_HOME:-/opt/android-ndk/android-ndk-r27c}
 TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-API=24
+API=28
 TARGET=aarch64-linux-android
 PROJ=/root/projects/survivor
 
@@ -35,5 +35,25 @@ for sym in survivor_version survivor_render_frame survivor_enemy_count; do
         exit 5
     fi
 done
+
+# Проверка совместимости с minSdk: каждый undefined-символ обязан быть
+# в stub-библиотеках этой API. Иначе краш на устройстве при загрузке .so —
+# getrandom так и вылез: есть только с API 28.
+STUB="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/$API"
+if [ -d "$STUB" ]; then
+    "$TOOLCHAIN/llvm-readelf" --dyn-syms "$SO" | awk '$7=="UND" {print $8}' | sed 's/@.*//' | sort -u > /tmp/so_undef.$$
+    for lib in "$STUB"/libc.so "$STUB"/libdl.so "$STUB"/libm.so; do
+        [ -f "$lib" ] || continue
+        "$TOOLCHAIN/llvm-readelf" --dyn-syms "$lib" | awk '{print $8}' | sed 's/@.*//' | sort -u
+    done | sort -u > /tmp/stub_syms.$$
+    MISSING=$(comm -23 /tmp/so_undef.$$ /tmp/stub_syms.$$)
+    rm -f /tmp/so_undef.$$ /tmp/stub_syms.$$
+    if [ -n "$MISSING" ]; then
+        echo "символы отсутствуют в libc/libdl API $API — краш на устройстве:" >&2
+        echo "$MISSING" >&2
+        exit 6
+    fi
+    echo "символы: все разрешаются в API $API"
+fi
 
 echo "ok: $SO ($(du -h "$SO" | cut -f1)) $(file "$SO" | cut -d, -f2-4)"

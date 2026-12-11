@@ -11,7 +11,7 @@ AND="$PROJ/android"
 BUILD="$PROJ/.android-build"
 PKG=com.wolf.survivor
 PKG_PATH=${PKG//./\/}
-MIN_SDK=24
+MIN_SDK=28
 TARGET_SDK=34
 
 [ -x "$BT/aapt2" ] || { echo "нет aapt2 в $BT" >&2; exit 2; }
