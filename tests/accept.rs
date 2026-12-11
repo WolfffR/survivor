@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use survivor::{load_dir, load_dirs, Battle, Ev, Status};
+use survivor::{load_dir, load_dirs, touching, Battle, Ev, Status};
 
 fn scratch(name: &str) -> std::path::PathBuf {
     let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
@@ -808,4 +808,26 @@ fn enemy_diagonal_pursuit_is_not_faster_than_axial() {
         battle.enemies_xy(),
         vec![("core:slime".to_string(), 80_000 - 2 * 707, 2 * 707)]
     );
+}
+
+#[test]
+fn touch_gap_of_one_unit_is_not_touching() {
+    assert!(!touching(0, 0, 1_001, 0), "зазор 1001 по x — не касание");
+    assert!(!touching(0, 0, 0, 1_001), "зазор 1001 по y — не касание");
+    assert!(!touching(0, 0, 1_001, 1_001), "зазор по обеим осям — не касание");
+}
+
+#[test]
+fn touch_exact_boundary_is_touching() {
+    assert!(touching(0, 0, 1_000, 0), "ровно 1000 по x — касание");
+    assert!(touching(0, 0, 0, 1_000), "ровно 1000 по y — касание");
+    assert!(touching(0, 0, 1_000, 1_000), "ровно 1000 по обеим осям — касание");
+    assert!(touching(0, 0, -1_000, -1_000), "то же со знаком минус");
+}
+
+#[test]
+fn touch_overlap_is_touching() {
+    assert!(touching(0, 0, 0, 0), "одна точка — касание");
+    assert!(touching(0, 0, 500, 500), "внутри радиуса — касание");
+    assert!(touching(5_000, 7_000, 5_999, 7_001), "почти вплотную — касание");
 }

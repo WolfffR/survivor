@@ -61,6 +61,12 @@ struct LiveSpell {
 
 type ApplyFn = fn(&mut Battle, Entity, &EffectSpec, &str);
 
+/// Соприкасаются ли два тела по конечным позициям тика.
+/// Граница включительная: ровно на расстоянии CONTACT_RADIUS по каждой оси — уже касание.
+pub fn touching(ax: i32, ay: i32, bx: i32, by: i32) -> bool {
+    (ax - bx).abs() <= CONTACT_RADIUS && (ay - by).abs() <= CONTACT_RADIUS
+}
+
 /// Шаг по осям: по оси ровно speed, по диагонали нормированно (1/√2 ≈ 7071/10000),
 /// чтобы длина шага не зависела от направления.
 fn step_components(dx: i32, dy: i32, speed: i32) -> (i32, i32) {
@@ -313,8 +319,7 @@ impl Battle {
         for (_e, (tag, hp, pos, touch)) in self.world.query::<(&Tag, &Hp, &Pos, &Touch)>().iter() {
             if hp.cur > 0
                 && touch.damage > 0
-                && (pos.x - hx).abs() <= CONTACT_RADIUS
-                && (pos.y - hy).abs() <= CONTACT_RADIUS
+                && touching(hx, hy, pos.x, pos.y)
             {
                 total += touch.damage;
                 names.push(tag.key.clone());
