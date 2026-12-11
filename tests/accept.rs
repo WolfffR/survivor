@@ -532,3 +532,29 @@ fn two_orbs_exist_before_collection() {
         .sum();
     assert_eq!(collected, 0);
 }
+
+#[test]
+fn upgrade_raises_next_wave_damage_by_declared_amount() {
+    let base = Path::new("content/base");
+
+    let mut without = Battle::new(load_dir(base).unwrap()).unwrap();
+    without.run(30, None).unwrap();
+    let without_hits = bolt_damage(&without);
+    assert_eq!(without_hits, vec![30]);
+
+    let mut with = Battle::new(load_dir(base).unwrap()).unwrap();
+    with.run(60, Some("base:sharp")).unwrap();
+    let with_hits = bolt_damage(&with);
+    assert_eq!(with_hits, vec![30, 35]);
+    assert_eq!(with_hits[1] - without_hits[0], 5);
+}
+
+fn bolt_damage(b: &Battle) -> Vec<i32> {
+    b.events
+        .iter()
+        .filter_map(|e| match e {
+            Ev::Hit { spell, damage, .. } if spell == "base:bolt" => Some(*damage),
+            _ => None,
+        })
+        .collect()
+}
