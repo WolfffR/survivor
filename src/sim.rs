@@ -64,6 +64,8 @@ type ApplyFn = fn(&mut Battle, Entity, &EffectSpec, &str);
 pub struct Battle {
     world: World,
     hero: Entity,
+    hero_speed: i32,
+    hero_dir: (i32, i32),
     tick: u32,
     spells: Vec<LiveSpell>,
     enemies: HashMap<String, EnemyDef>,
@@ -90,6 +92,8 @@ impl Battle {
         let mut battle = Self {
             world,
             hero,
+            hero_speed: content.hero_speed,
+            hero_dir: (0, 0),
             tick: 0,
             spells: content
                 .spells
@@ -156,6 +160,45 @@ impl Battle {
 
     pub fn hero_hp(&self) -> i32 {
         self.world.get::<&Hp>(self.hero).map(|h| h.cur).unwrap_or(0)
+    }
+
+    pub fn hero_pos(&self) -> (i32, i32) {
+        self.world
+            .get::<&Pos>(self.hero)
+            .map(|p| (p.x, p.y))
+            .unwrap_or((0, 0))
+    }
+
+    pub fn set_move(&mut self, dx: i32, dy: i32) -> Result<(), PlayError> {
+        if !(-1..=1).contains(&dx) || !(-1..=1).contains(&dy) {
+            return Err(PlayError {
+                detail: "направление должно быть -1, 0 или 1".into(),
+                key: format!("{dx},{dy}"),
+            });
+        }
+        self.hero_dir = (dx, dy);
+        Ok(())
+    }
+
+    pub fn hero_speed(&self) -> i32 {
+        self.hero_speed
+    }
+
+    fn move_hero(&mut self) {
+        let (dx, dy) = self.hero_dir;
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        let step = if dx != 0 && dy != 0 {
+            self.hero_speed * 7071 / 10000
+        } else {
+            self.hero_speed
+        };
+        let Ok(mut pos) = self.world.get::<&mut Pos>(self.hero) else {
+            return;
+        };
+        pos.x += dx * step;
+        pos.y += dy * step;
     }
 
     pub fn seen(&self) -> Vec<(String, i32, i32)> {
@@ -233,6 +276,7 @@ impl Battle {
         self.tick += 1;
         self.resolve_shots()?;
         self.fire_intervals()?;
+        self.move_hero();
         self.move_enemies();
         self.reap()?;
         self.apply_contact()?;
@@ -245,13 +289,14 @@ impl Battle {
     }
 
     fn apply_contact(&mut self) -> Result<(), PlayError> {
+        let (hx, hy) = self.hero_pos();
         let mut total = 0i32;
         let mut names: Vec<String> = Vec::new();
         for (_e, (tag, hp, pos, touch)) in self.world.query::<(&Tag, &Hp, &Pos, &Touch)>().iter() {
             if hp.cur > 0
                 && touch.damage > 0
-                && pos.x.abs() <= CONTACT_RADIUS
-                && pos.y.abs() <= CONTACT_RADIUS
+                && (pos.x - hx).abs() <= CONTACT_RADIUS
+                && (pos.y - hy).abs() <= CONTACT_RADIUS
             {
                 total += touch.damage;
                 names.push(tag.key.clone());
@@ -420,11 +465,14 @@ impl Battle {
     }
 
     fn collect_orbs(&mut self) -> Result<(), PlayError> {
+        let (hx, hy) = self.hero_pos();
         let orbs: Vec<(Entity, i32)> = self
             .world
             .query::<(&Xp, &Pos)>()
             .iter()
-            .filter(|(_, (_, pos))| pos.x.abs() <= PICKUP_RADIUS && pos.y.abs() <= PICKUP_RADIUS)
+            .filter(|(_, (_, pos))| {
+                (pos.x - hx).abs() <= PICKUP_RADIUS && (pos.y - hy).abs() <= PICKUP_RADIUS
+            })
             .map(|(e, (xp, _))| (e, xp.value))
             .collect();
         if orbs.is_empty() {

@@ -96,6 +96,7 @@ pub struct Content {
     pub upgrades: HashMap<String, Upgrade>,
     pub effects: HashMap<String, EffectSpec>,
     pub hero_hp: i32,
+    pub hero_speed: i32,
 }
 
 pub fn load_dir(dir: &Path) -> Result<Content, LoadError> {
@@ -136,7 +137,7 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
     let mut upgrades: HashMap<String, (Upgrade, String)> = HashMap::new();
     let mut effects: HashMap<String, (EffectSpec, String)> = HashMap::new();
     let mut spell_keys: HashMap<String, String> = HashMap::new();
-    let mut hero: Option<(i32, String)> = None;
+    let mut hero: Option<(i32, i32, String)> = None;
 
     for (path, file) in &paths {
         let text = fs::read_to_string(path)
@@ -157,10 +158,14 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
             if hp <= 0 {
                 return Err(err(file, "hero", "hp героя должен быть > 0"));
             }
-            if let Some((_, prev)) = &hero {
+            let speed = h.get("speed").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            if speed < 0 {
+                return Err(err(file, "hero", "speed героя не может быть отрицательным"));
+            }
+            if let Some((_, _, prev)) = &hero {
                 return Err(err(&format!("{prev} и {file}"), "hero", "дубль ключа"));
             }
-            hero = Some((hp, file.clone()));
+            hero = Some((hp, speed, file.clone()));
         }
         if let Some(list) = root.get("effects") {
             for (i, item) in as_array(list, file, "effects")?.iter().enumerate() {
@@ -239,7 +244,8 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
         waves,
         upgrades: upgrades.into_iter().map(|(k, (d, _))| (k, d)).collect(),
         effects: effects.into_iter().map(|(k, (d, _))| (k, d)).collect(),
-        hero_hp: hero.map(|(hp, _)| hp).unwrap_or(DEFAULT_HERO_HP),
+        hero_hp: hero.as_ref().map(|(hp, _, _)| *hp).unwrap_or(DEFAULT_HERO_HP),
+        hero_speed: hero.map(|(_, speed, _)| speed).unwrap_or(0),
     })
 }
 

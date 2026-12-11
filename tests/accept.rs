@@ -653,3 +653,98 @@ fn contact_boundary_is_inclusive_at_one_thousand() {
     assert_eq!(far.hero_hp(), 100);
     assert!(!far.events.iter().any(|e| matches!(e, Ev::Touch { .. })));
 }
+
+#[test]
+fn axial_command_moves_exactly_speed_times_ticks() {
+    let slow = scratch("hero-axial-1000");
+    let fast = scratch("hero-axial-2000");
+    for (dir, speed) in [(&slow, 1000), (&fast, 2000)] {
+        write(
+            dir,
+            "c.json",
+            &format!(
+                r#"{{"mod":"core","hero":{{"hp":100,"speed":{speed}}},
+                "enemies":[{{"id":"slime","hp":100000,"speed":1}}],
+                "spells":[{{"id":"bolt","trigger":{{"kind":"interval","every":1000}},"effects":[{{"kind":"damage","amount":10}}]}}],
+                "waves":[{{"id":"w1","spawns":[{{"enemy":"core:slime","count":1}}]}}]}}"#
+            ),
+        );
+    }
+
+    let mut a = battle(&slow);
+    assert_eq!(a.hero_speed(), 1000);
+    assert_eq!(a.hero_pos(), (0, 0));
+    a.set_move(1, 0).unwrap();
+    a.run(5, None).unwrap();
+    assert_eq!(a.tick(), 5);
+    assert_eq!(a.hero_pos(), (5000, 0));
+
+    // то же самое, но скорость в JSON вдвое больше — смещение вдвое больше
+    let mut b = battle(&fast);
+    assert_eq!(b.hero_speed(), 2000);
+    b.set_move(1, 0).unwrap();
+    b.run(5, None).unwrap();
+    assert_eq!(b.hero_pos(), (10000, 0));
+}
+
+#[test]
+fn diagonal_step_has_the_same_length_as_the_axial_step() {
+    let dir = scratch("hero-diag");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core","hero":{"hp":100,"speed":1000},
+            "enemies":[{"id":"slime","hp":100000,"speed":1}],
+            "spells":[{"id":"bolt","trigger":{"kind":"interval","every":1000},"effects":[{"kind":"damage","amount":10}]}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":1}]}]}"#,
+    );
+    let mut axial = battle(&dir);
+    axial.set_move(1, 0).unwrap();
+    axial.run(1, None).unwrap();
+    let (ax, _) = axial.hero_pos();
+    let axial_len2 = ax * ax;
+
+    let mut diag = battle(&dir);
+    diag.set_move(1, 1).unwrap();
+    diag.run(1, None).unwrap();
+    let (dx, dy) = diag.hero_pos();
+    assert_eq!(dx, dy);
+    let diag_len2 = dx * dx + dy * dy;
+
+    // 1/√2 целым не выражается, поэтому допуск 0.1% от длины оси
+    let diff = (axial_len2 - diag_len2).abs();
+    assert!(
+        diff <= axial_len2 / 1000,
+        "ось {axial_len2}, диагональ {diag_len2}, разница {diff}"
+    );
+}
+
+#[test]
+fn contact_is_checked_after_movement_and_only_while_touching() {
+    let dir = scratch("hero-contact");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core","hero":{"hp":100,"speed":1000},
+            "enemies":[{"id":"slime","hp":100000,"speed":1,"damage":7}],
+            "spells":[{"id":"bolt","trigger":{"kind":"interval","every":1000},"effects":[{"kind":"damage","amount":10}]}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":1}]}]}"#,
+    );
+    let mut battle = battle(&dir);
+    battle.set_move(1, 0).unwrap();
+
+    battle.run(78, None).unwrap();
+    assert_eq!(battle.hero_hp(), 100, "до входа в контакт урона нет");
+
+    battle.run(79, None).unwrap();
+    assert_eq!(battle.hero_hp(), 93, "вход в контакт нанёс ровно 7");
+
+    battle.run(80, None).unwrap();
+    assert_eq!(battle.hero_hp(), 86, "пока касание длится, урон идёт");
+
+    battle.run(81, None).unwrap();
+    assert_eq!(battle.hero_hp(), 86, "после выхода из контакта урона нет");
+
+    let touches = battle.events.iter().filter(|e| matches!(e, Ev::Touch { .. })).count();
+    assert_eq!(touches, 2);
+}
