@@ -4,7 +4,7 @@
 // условию dx²+dy²<=r² и заливает отрезок. Эталон перебирает каждый пиксель
 // квадрата и проверяет то же условие. Расхождение хотя бы на пиксель — падение.
 
-use survivor::{Frame, BG, ENEMY_COLOR};
+use survivor::{Frame, BG, ENEMY_COLOR, HERO_COLOR};
 
 /// Эталон: закрасить те и только те пиксели, где dx²+dy² <= r², с обрезкой.
 fn naive_disc(frame: &mut Frame, cx: i32, cy: i32, radius: i32, color: [u8; 3]) {
@@ -81,4 +81,103 @@ fn disc_does_not_touch_pixels_outside_the_circle() {
             }
         }
     }
+}
+
+// --- Переиспользование буфера кадра ---
+//
+// Кадровый цикл держит один буфер, а не выделяет 7.4 МБ на кадр. Это меняет
+// поведение: второй кадр рисуется ПОВЕРХ первого, и если фон не залит заново,
+// на месте умершего врага останется его цвет. Тест сверяет такое рисование
+// с честным новым кадром пиксель в пиксель — расхождение на пиксель роняет его.
+
+use survivor::{load_dir, Battle, Camera};
+
+/// Бой с одним врагом и героем без скорости — картинка полностью предсказуема.
+fn battle_one_enemy(dir: &std::path::Path) -> Battle {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        dir.join("c.json"),
+        r#"{"mod":"core","hero":{"hp":100,"speed":0},
+            "enemies":[{"id":"slime","hp":100000,"speed":0}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":1}]}]}"#,
+    )
+    .unwrap();
+    let mut b = Battle::new(load_dir(dir).unwrap()).unwrap();
+    b.run(1, None).unwrap();
+    b
+}
+
+#[test]
+fn reused_buffer_matches_a_fresh_frame_pixel_for_pixel() {
+    let dir = std::env::temp_dir().join("surv-reuse-equiv");
+    let battle = battle_one_enemy(&dir);
+    let (w, h) = (200u32, 120u32);
+    let scale = 0.001;
+    let cam0 = Camera::new(0, 0, scale);
+
+    // Первый кадр: враг на 80000. Второй: «мир уехал», враг на 95000, и камера
+    // сдвинулась на 10000. Рисуем второй кадр в ТОТ ЖЕ буфер.
+    let cam1 = Camera::new(10_000, 0, scale);
+
+    let mut reused = Frame::new(w, h);
+    reused.draw_into(&battle, w, h, cam0, None);
+    let first = Frame::render(&battle, w, h, cam0);
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            assert_eq!(reused.pixel(x, y), first.pixel(x, y), "первый кадр в готовом буфере ({x},{y})");
+        }
+    }
+
+    // Грязный буфер: закрашиваем ВЕСЬ кадр белым. Если draw_into не заливает фон
+    // заново, белое останется в кадре — тест обязан это поймать.
+    for px in reused.pixels.chunks_exact_mut(3) {
+        px.copy_from_slice(&[255, 255, 255]);
+    }
+
+    reused.draw_into(&battle, w, h, cam1, None);
+    let second = Frame::render(&battle, w, h, cam1);
+    let mut diff = 0;
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            if reused.pixel(x, y) != second.pixel(x, y) {
+                diff += 1;
+            }
+        }
+    }
+    assert_eq!(diff, 0, "переиспользованный кадр отличается от нового в {diff} точках");
+
+    // Старое место врага (80000 при прежней камере) теперь обязано быть фоном:
+    // оно попадает в кадр второй камеры, но врага там больше нет.
+    let (ox, oy) = second.project(90_000, 0, cam1);
+    assert_eq!(reused.pixel(ox, oy), BG, "на месте ушедшего врага остался след");
+    let (nx, ny) = second.project(85_000, 0, cam1);
+    assert_eq!(reused.pixel(nx, ny), ENEMY_COLOR, "враг нарисован по новой позиции");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reuse_with_other_size_reallocates_and_still_draws() {
+    let dir = std::env::temp_dir().join("surv-reuse-size");
+    let battle = battle_one_enemy(&dir);
+    let cam = Camera::new(0, 0, 0.001);
+
+    let mut frame = Frame::new(80, 40);
+    frame.draw_into(&battle, 80, 40, cam, None);
+
+    // Другая геометрия — буфер пересоздаётся, старые пиксели не «переезжают».
+    frame.draw_into(&battle, 200, 120, cam, None);
+    assert_eq!((frame.width, frame.height), (200, 120), "геометрия кадра сменилась");
+    assert_eq!(frame.pixels.len(), 200 * 120 * 3, "буфер ровно под новую геометрию");
+
+    let fresh = Frame::render(&battle, 200, 120, cam);
+    for y in 0..120i32 {
+        for x in 0..200i32 {
+            assert_eq!(frame.pixel(x, y), fresh.pixel(x, y), "кадр после смены размера ({x},{y})");
+        }
+    }
+    assert_eq!(frame.pixel(100, 60), HERO_COLOR, "герой в центре после смены размера");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

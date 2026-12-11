@@ -5,6 +5,8 @@ use std::time::Instant;
 
 fn pct(s:&[f64],p:f64)->f64{ s[((s.len() as f64-1.0)*p).round() as usize] }
 
+fn args()->(u32,u32){ let mut a=std::env::args().skip(1); (a.next().and_then(|s|s.parse().ok()).unwrap_or(540), a.next().and_then(|s|s.parse().ok()).unwrap_or(1200)) }
+
 fn main(){
     let dir=std::env::temp_dir().join("surv-abi");
     let _=fs::remove_dir_all(&dir); fs::create_dir_all(&dir).unwrap();
@@ -13,18 +15,18 @@ fn main(){
 
     let d=CString::new(dir.to_str().unwrap()).unwrap();
     let o=CString::new(dir.join("f.png").to_str().unwrap()).unwrap();
-    let (w,h)=(540u32,1200u32);
+    let (w,h)=(args().0,args().1);
 
     survivor::ffi_reset();
     let mut s=Vec::new();
-    for i in 0..120u32 {
+    for i in 0..400u32 {
         let t=Instant::now();
         let c=survivor::ffi_render_frame(&d,&o,i+1,w,h);
         assert_eq!(c,0,"кадр {i} упал: {c}");
         s.push(t.elapsed().as_secs_f64()*1000.0);
     }
     s.sort_by(|a,b|a.partial_cmp(b).unwrap());
-    println!("C-ABI, 120 кадров подряд, {w}x{h}:");
+    println!("C-ABI, 400 кадров подряд, {w}x{h}:");
     println!("  p50 {:6.2} | p99 {:6.2} | max {:6.2} мс", pct(&s,0.5),pct(&s,0.99),s.last().unwrap());
     println!("  бюджет 60 Гц = 16.67 мс, запас {:.1}x", 16.67/pct(&s,0.99));
 }

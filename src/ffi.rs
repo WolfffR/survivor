@@ -13,6 +13,7 @@ use crate::render::{Camera, Frame};
 use crate::{load_dir, Battle};
 
 static BATTLE: Mutex<Option<Battle>> = Mutex::new(None);
+static FRAME: Mutex<Option<Frame>> = Mutex::new(None);
 
 /// Версия сборки — приложение может показать её и проверить, что .so свежая.
 #[no_mangle]
@@ -97,7 +98,15 @@ pub extern "C" fn survivor_render_frame(
         return 6;
     }
     let (hx, hy) = battle.hero_pos();
-    let frame = Frame::render(battle, width, height, Camera::new(hx, hy, 0.0008));
+    let cam = Camera::new(hx, hy, 0.0008);
+
+    // Геометрия не меняется между кадрами: держим буфер, а не выделяем 7.4 МБ заново.
+    let mut fg = match FRAME.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    let frame = fg.get_or_insert_with(|| Frame::new(width, height));
+    frame.draw_into(battle, width, height, cam, None);
     match frame.save_png(Path::new(&out)) {
         Ok(()) => 0,
         Err(_) => 7,
@@ -108,6 +117,9 @@ pub extern "C" fn survivor_render_frame(
 #[no_mangle]
 pub extern "C" fn survivor_reset() -> i32 {
     if let Ok(mut g) = BATTLE.lock() {
+        *g = None;
+    }
+    if let Ok(mut g) = FRAME.lock() {
         *g = None;
     }
     0
