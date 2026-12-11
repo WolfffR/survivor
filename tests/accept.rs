@@ -951,3 +951,64 @@ fn no_victory_while_last_timed_wave_enemy_is_alive() {
         "пока жив враг последней волны, победы нет"
     );
 }
+
+#[test]
+fn clearing_a_wave_opens_the_choice_and_the_pick_lands_on_the_next_wave() {
+    let dir = scratch("choice-chain");
+    // первая волна: один слабый враг (болт 10 убивает с одного удара),
+    // вторая: толстый, чтобы удар не убил и hp можно было сверить точно.
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core","hero":{"hp":100,"speed":0},
+            "enemies":[{"id":"weak","hp":10,"speed":0},{"id":"tough","hp":1000,"speed":0}],
+            "spells":[{"id":"bolt","trigger":{"kind":"interval","every":1},"effects":[{"kind":"damage","amount":10}]}],
+            "waves":[
+              {"id":"w1","at":1,"spawns":[{"enemy":"core:weak","count":1}]},
+              {"id":"w2","at":30,"spawns":[{"enemy":"core:tough","count":1}]}
+            ],
+            "upgrades":[
+              {"id":"sharp","effects":[{"kind":"add_damage","amount":5}]}
+            ]}"#,
+    );
+    let mut battle = battle(&dir);
+
+    // зачищаем первую волну обычным ходом: болт убивает слабого на тике 2.
+    // Как только поле очистилось, выбор открывается сам — поэтому прогон
+    // доводим до открытия выбора и сразу его применяем.
+    assert_eq!(battle.run(5, Some("core:sharp")).unwrap(), Status::Timeout);
+    assert_eq!(battle.living().len(), 0, "первая волна зачищена");
+    assert_eq!(battle.orb_count(), 0, "опыт подобран");
+
+    // выбор открылся сам, без ручного pending
+    let choice = battle
+        .events
+        .iter()
+        .find_map(|e| match e {
+            Ev::Choice { options } => Some(options.clone()),
+            _ => None,
+        })
+        .expect("после зачистки волны должен открыться выбор");
+    assert!(choice.contains(&"core:sharp".to_string()), "в выборе есть sharp: {choice:?}");
+
+    // выбираем через обычный выбор (он уже открыт после зачистки)
+    assert_eq!(battle.run(29, Some("core:sharp")).unwrap(), Status::Timeout);
+    assert!(battle.events.iter().any(|e| matches!(e, Ev::Chosen { key, bonus } if key == "core:sharp" && *bonus == 5)));
+
+    // вторая волна: первый удар героя по её врагу должен снять 10 + 5 = 15
+    battle.run(30, None).unwrap();
+    let hit = battle
+        .events
+        .iter()
+        .filter(|e| matches!(e, Ev::Hit { spell, target, .. } if spell == "core:bolt" && target == "core:tough"))
+        .next()
+        .expect("первый удар по врагу второй волны");
+    match hit {
+        Ev::Hit { damage, hp_after, .. } => {
+            assert_eq!(*damage, 15, "удар = базовый 10 + бонус 5");
+            assert_eq!(*hp_after, 985, "у толстого 1000 hp минус 15");
+        }
+        _ => unreachable!(),
+    }
+    assert_eq!(battle.living().len(), 1, "враг второй волны жив");
+}

@@ -299,7 +299,10 @@ impl Battle {
         self.events.push(Ev::Chosen { key: key.to_string(), bonus });
         self.pending = false;
         self.chose = true;
-        self.advance()?;
+        // По зачистке — сразу следующая волна; по времени волны идут своим чередом.
+        if !self.uses_time_waves() {
+            self.advance()?;
+        }
         Ok(())
     }
 
@@ -584,15 +587,24 @@ impl Battle {
 
     fn check_time_done(&mut self) -> Result<(), PlayError> {
         let all_spawned = self.spawned.iter().all(|f| *f);
-        if !all_spawned {
-            return Ok(());
-        }
         if self.living_count() > 0 || self.orb_count() > 0 {
             return Ok(());
         }
-        self.done = true;
-        self.log.push("бой окончен".into());
-        self.events.push(Ev::Done);
+        // Поле чисто. Если все волны уже вышли — победа. Если ещё есть впереди —
+        // это пауза между волнами, и по правилам жанра здесь открывается выбор улучшения.
+        if all_spawned {
+            self.done = true;
+            self.log.push("бой окончен".into());
+            self.events.push(Ev::Done);
+            return Ok(());
+        }
+        if !self.chose && !self.upgrades.is_empty() {
+            self.pending = true;
+            let mut options: Vec<String> = self.upgrades.keys().cloned().collect();
+            options.sort();
+            self.log.push(format!("выбор: {}", options.join(", ")));
+            self.events.push(Ev::Choice { options });
+        }
         Ok(())
     }
 
