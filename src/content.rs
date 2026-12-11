@@ -79,6 +79,8 @@ pub struct Wave {
     pub key: String,
     pub file: String,
     pub spawns: Vec<Spawn>,
+    /// Тик симуляции, на котором волна стартует. None — старое поведение: по зачистке.
+    pub at: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -350,8 +352,8 @@ fn parse_enemy(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<E
     let key = key_of(item, file, mod_id, index)?;
     let hp = item.get("hp").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
     let speed = item.get("speed").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-    if hp <= 0 || speed <= 0 {
-        return Err(err(file, &key, "у врага hp и speed должны быть > 0"));
+    if hp <= 0 || speed < 0 {
+        return Err(err(file, &key, "у врага hp > 0, speed >= 0"));
     }
     let on_hit = item
         .get("on_hit")
@@ -393,10 +395,21 @@ fn parse_wave(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<Wa
     if spawns.is_empty() {
         return Err(err(file, &key, "волна без спавнов"));
     }
+    let at = match item.get("at") {
+        None => None,
+        Some(v) => {
+            let n = v.as_u64().ok_or_else(|| err(file, &key, "at должен быть числом"))? as u32;
+            if n == 0 {
+                return Err(err(file, &key, "at должен быть > 0"));
+            }
+            Some(n)
+        }
+    };
     Ok(Wave {
         key,
         file: file.to_string(),
         spawns,
+        at,
     })
 }
 

@@ -831,3 +831,66 @@ fn touch_overlap_is_touching() {
     assert!(touching(0, 0, 500, 500), "внутри радиуса — касание");
     assert!(touching(5_000, 7_000, 5_999, 7_001), "почти вплотную — касание");
 }
+
+#[test]
+fn timed_waves_spawn_exactly_once_at_their_tick() {
+    let dir = scratch("timed-waves");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core","hero":{"hp":100,"speed":0},
+            "enemies":[{"id":"slime","hp":1000,"speed":0},{"id":"bat","hp":1000,"speed":0}],
+            "waves":[
+              {"id":"late","at":5,"spawns":[{"enemy":"core:slime","count":2}]},
+              {"id":"later","at":9,"spawns":[{"enemy":"core:bat","count":3}]}
+            ]}"#,
+    );
+    let mut battle = battle(&dir);
+
+    // до срока врагов нет
+    battle.run(4, None).unwrap();
+    assert_eq!(battle.tick(), 4);
+    assert_eq!(battle.living().len(), 0, "до тика 5 живых быть не должно");
+
+    // ровно на сроке появляется заданное число нужного типа
+    battle.run(5, None).unwrap();
+    let at5 = battle.living();
+    assert_eq!(at5.len(), 2, "на тике 5 — два слизня");
+    assert!(at5.iter().all(|(k, ..)| k == "core:slime"));
+
+    // второй шаг ту же волну не дублирует
+    battle.run(6, None).unwrap();
+    assert_eq!(battle.living().len(), 2, "повторный шаг не дублирует волну");
+
+    // вторая волна на своём тике добавляет своих
+    battle.run(9, None).unwrap();
+    let at9 = battle.living();
+    assert_eq!(at9.len(), 5, "на тике 9 добавилось три летучие мыши");
+    let bats = at9.iter().filter(|(k, ..)| k == "core:bat").count();
+    assert_eq!(bats, 3);
+
+    battle.run(12, None).unwrap();
+    assert_eq!(battle.living().len(), 5, "после всех волн новых спавнов нет");
+}
+
+#[test]
+fn timed_waves_do_not_wait_for_clearing() {
+    let dir = scratch("timed-independent");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core","hero":{"hp":100,"speed":0},
+            "enemies":[{"id":"slime","hp":100000,"speed":0}],
+            "waves":[
+              {"id":"w1","at":2,"spawns":[{"enemy":"core:slime","count":1}]},
+              {"id":"w2","at":4,"spawns":[{"enemy":"core:slime","count":1}]}
+            ]}"#,
+    );
+    let mut battle = battle(&dir);
+    battle.run(4, None).unwrap();
+    assert_eq!(
+        battle.living().len(),
+        2,
+        "вторая волна пришла, хотя первая не зачищена"
+    );
+}

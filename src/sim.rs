@@ -90,6 +90,8 @@ pub struct Battle {
     upgrades: HashMap<String, Upgrade>,
     named: HashMap<String, EffectSpec>,
     wave_index: usize,
+    /// Индексы волн, уже поставленных в бой (по времени или по зачистке).
+    spawned: Vec<bool>,
     pending: bool,
     chose: bool,
     done: bool,
@@ -128,6 +130,7 @@ impl Battle {
             upgrades: content.upgrades,
             named: content.effects,
             wave_index: 0,
+            spawned: Vec::new(),
             pending: false,
             chose: false,
             done: false,
@@ -135,7 +138,11 @@ impl Battle {
             log: Vec::new(),
             effects,
         };
-        battle.spawn_wave(0)?;
+        battle.spawned = vec![false; battle.waves.len()];
+        // Волна с `at` ждёт своего тика; без `at` — старое поведение, старт сразу.
+        if battle.waves[0].at.is_none() {
+            battle.spawn_wave(0)?;
+        }
         Ok(battle)
     }
 
@@ -298,6 +305,7 @@ impl Battle {
 
     fn step(&mut self) -> Result<(), PlayError> {
         self.tick += 1;
+        self.spawn_due_waves()?;
         self.resolve_shots()?;
         self.fire_intervals()?;
         self.move_hero();
@@ -514,9 +522,32 @@ impl Battle {
         Ok(())
     }
 
+    fn spawn_due_waves(&mut self) -> Result<(), PlayError> {
+        let due: Vec<usize> = self
+            .waves
+            .iter()
+            .enumerate()
+            .filter(|(i, w)| {
+                !self.spawned.get(*i).copied().unwrap_or(false)
+                    && matches!(w.at, Some(at) if self.tick >= at)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        for index in due {
+            if let Some(flag) = self.spawned.get_mut(index) {
+                *flag = true;
+            }
+            self.spawn_wave(index)?;
+        }
+        Ok(())
+    }
+
     fn check_clear(&mut self) -> Result<(), PlayError> {
         if self.pending || self.done {
             return Ok(());
+        }
+        if self.uses_time_waves() {
+            return self.check_time_done();
         }
         if self.living_count() > 0 || self.orb_count() > 0 {
             return Ok(());
@@ -540,7 +571,29 @@ impl Battle {
 
     fn advance(&mut self) -> Result<(), PlayError> {
         self.wave_index += 1;
+        if let Some(flag) = self.spawned.get_mut(self.wave_index) {
+            *flag = true;
+        }
         self.spawn_wave(self.wave_index)
+    }
+
+    /// Хотя бы одна волна задана временем — значит бой идёт по расписанию, не по зачистке.
+    fn uses_time_waves(&self) -> bool {
+        self.waves.iter().any(|w| w.at.is_some())
+    }
+
+    fn check_time_done(&mut self) -> Result<(), PlayError> {
+        let all_spawned = self.spawned.iter().all(|f| *f);
+        if !all_spawned {
+            return Ok(());
+        }
+        if self.living_count() > 0 || self.orb_count() > 0 {
+            return Ok(());
+        }
+        self.done = true;
+        self.log.push("бой окончен".into());
+        self.events.push(Ev::Done);
+        Ok(())
     }
 
     fn spawn_wave(&mut self, index: usize) -> Result<(), PlayError> {
