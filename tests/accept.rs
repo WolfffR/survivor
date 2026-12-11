@@ -1012,3 +1012,63 @@ fn clearing_a_wave_opens_the_choice_and_the_pick_lands_on_the_next_wave() {
     }
     assert_eq!(battle.living().len(), 1, "враг второй волны жив");
 }
+
+#[test]
+fn rendered_frame_follows_world_state() {
+    use survivor::{Camera, Frame, BG, ENEMY_COLOR, HERO_COLOR};
+
+    let dir = scratch("render-frame");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core","hero":{"hp":100,"speed":0},
+            "enemies":[{"id":"slime","hp":100000,"speed":0}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":1}]}]}"#,
+    );
+    let mut battle = battle(&dir);
+    battle.run(1, None).unwrap();
+
+    let (w, h) = (200u32, 120u32);
+    let scale = 0.001;
+    // камера на герое (0,0), враг на 80000 по x
+    let cam = Camera::new(0, 0, scale);
+    let frame = Frame::render(&battle, w, h, cam);
+
+    let (hero_x, hero_y) = frame.project(0, 0, cam);
+    let (enemy_x, enemy_y) = frame.project(80_000, 0, cam);
+    assert_eq!((hero_x, hero_y), (100, 60), "герой в центре кадра");
+    assert_eq!((enemy_x, enemy_y), (180, 60), "враг правее");
+
+    // цвета в центрах фигур
+    assert_eq!(frame.pixel(hero_x, hero_y), HERO_COLOR, "центр героя окрашен");
+    assert_eq!(frame.pixel(enemy_x, enemy_y), ENEMY_COLOR, "центр врага окрашен");
+    // свободная точка — фон
+    assert_eq!(frame.pixel(10, 10), BG, "угол кадра пустой");
+
+    // кадр сохранён и читается обратно как настоящий PNG
+    let out = scratch("render-out");
+    let p1 = out.join("frame1.png");
+    frame.save_png(&p1).unwrap();
+    let decoder = png::Decoder::new(std::fs::File::open(&p1).unwrap());
+    let mut reader = decoder.read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    assert_eq!((info.width, info.height), (w, h));
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+
+    // сдвигаем только врага: старая точка должна стать фоном, новая — цветом врага,
+    // герой остаётся на месте. Мир не меняется, меняется только x врага.
+    // Сдвиг 15000 в мире = 15 пикселей: круги радиусом 5 не перекрываются.
+    let moved = Frame::render_shifted_enemy(&battle, w, h, cam, 95_000);
+    let (old_sx, old_sy) = frame.project(80_000, 0, cam);
+    let (new_sx, new_sy) = frame.project(95_000, 0, cam);
+    assert_eq!(old_sx, 180);
+    assert_eq!(new_sx, 195);
+    assert!((new_sx - old_sx).abs() > 2 * 5, "круги не должны перекрываться");
+    assert_eq!(moved.pixel(old_sx, old_sy), BG, "старая точка врага опустела");
+    assert_eq!(moved.pixel(new_sx, new_sy), ENEMY_COLOR, "новая точка врага окрашена");
+    assert_eq!(moved.pixel(hero_x, hero_y), HERO_COLOR, "герой не сдвинулся");
+    let p2 = out.join("frame2.png");
+    moved.save_png(&p2).unwrap();
+    assert!(p2.metadata().unwrap().len() > 0, "второй кадр записан");
+}

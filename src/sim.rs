@@ -246,6 +246,19 @@ impl Battle {
         self.world.get::<&Bonus>(self.hero).map(|b| b.damage).unwrap_or(0)
     }
 
+    /// Экранные координаты снарядов на поле (для отладочного рендера).
+    /// У снаряда нет собственной позиции — он летит сразу в цель, поэтому
+    /// рисуется в точке цели: это честно отражает его состояние.
+    pub fn shots_xy(&self) -> Vec<(i32, i32)> {
+        let mut out = Vec::new();
+        for (_e, shot) in self.world.query::<&Shot>().iter() {
+            if let Ok(pos) = self.world.get::<&Pos>(shot.target) {
+                out.push((pos.x, pos.y));
+            }
+        }
+        out
+    }
+
     pub fn living(&self) -> Vec<(String, i32, i32, i32, u32)> {
         let mut out = Vec::new();
         for (_e, (tag, hp, mv)) in self.world.query::<(&Tag, &Hp, &Move)>().iter() {
