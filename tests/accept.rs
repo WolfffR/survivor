@@ -748,3 +748,64 @@ fn contact_is_checked_after_movement_and_only_while_touching() {
     let touches = battle.events.iter().filter(|e| matches!(e, Ev::Touch { .. })).count();
     assert_eq!(touches, 2);
 }
+
+#[test]
+fn enemy_retargets_the_hero_after_the_hero_moves() {
+    let dir = scratch("enemy-retarget");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core","hero":{"hp":100,"speed":100000},
+            "enemies":[{"id":"slime","hp":100000,"speed":1000,"damage":7}],
+            "spells":[{"id":"bolt","trigger":{"kind":"interval","every":1000},"effects":[{"kind":"damage","amount":10}]}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":1}]}]}"#,
+    );
+    let mut battle = battle(&dir);
+    assert_eq!(battle.seen()[0].2, 80_000);
+
+    // герой ушёл вправо за врага: враг шагает вправо ровно на свою скорость
+    battle.set_move(1, 0).unwrap();
+    battle.run(1, None).unwrap();
+    assert_eq!(battle.hero_pos(), (100_000, 0));
+    assert_eq!(battle.seen()[0].2, 81_000);
+
+    // на следующем тике герой прошёл влево за врага: враг уже в этом тике шагает влево
+    battle.set_move(-1, 0).unwrap();
+    battle.run(2, None).unwrap();
+    assert_eq!(battle.hero_pos(), (0, 0));
+    assert_eq!(battle.seen()[0].2, 80_000);
+
+    assert!(!battle.events.iter().any(|e| matches!(e, Ev::Touch { .. })));
+}
+
+#[test]
+fn enemy_diagonal_pursuit_is_not_faster_than_axial() {
+    let dir = scratch("enemy-diag");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core","hero":{"hp":100,"speed":80000},
+            "enemies":[{"id":"slime","hp":100000,"speed":1000,"damage":7}],
+            "spells":[{"id":"bolt","trigger":{"kind":"interval","every":100000},"effects":[{"kind":"damage","amount":10}]}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":1}]}]}"#,
+    );
+    let mut battle = battle(&dir);
+    assert_eq!(battle.enemies_xy(), vec![("core:slime".to_string(), 80_000, 0)]);
+
+    // герой уходит вверх: цель строго справа (x) и сверху (y) от врага, вне радиуса касания
+    battle.set_move(0, 1).unwrap();
+    battle.run(1, None).unwrap();
+    assert_eq!(battle.hero_pos(), (0, 80_000));
+
+    // враг идёт по диагонали: 707 по каждой оси при осевом шаге 1000, не больше
+    assert_eq!(battle.enemies_xy(), vec![("core:slime".to_string(), 80_000 - 707, 707)]);
+    assert!(!battle.events.iter().any(|e| matches!(e, Ev::Touch { .. })));
+
+    // второй тик: цель всё ещё справа и сверху — снова по 707 на ось, длина не растёт
+    battle.run(2, None).unwrap();
+    assert_eq!(battle.hero_pos(), (0, 160_000));
+    assert_eq!(
+        battle.enemies_xy(),
+        vec![("core:slime".to_string(), 80_000 - 2 * 707, 2 * 707)]
+    );
+}

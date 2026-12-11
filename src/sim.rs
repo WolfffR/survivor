@@ -61,6 +61,17 @@ struct LiveSpell {
 
 type ApplyFn = fn(&mut Battle, Entity, &EffectSpec, &str);
 
+/// Шаг по осям: по оси ровно speed, по диагонали нормированно (1/√2 ≈ 7071/10000),
+/// чтобы длина шага не зависела от направления.
+fn step_components(dx: i32, dy: i32, speed: i32) -> (i32, i32) {
+    if dx != 0 && dy != 0 {
+        let c = speed * 7071 / 10000;
+        (dx * c, dy * c)
+    } else {
+        (dx * speed, dy * speed)
+    }
+}
+
 pub struct Battle {
     world: World,
     hero: Entity,
@@ -189,16 +200,12 @@ impl Battle {
         if dx == 0 && dy == 0 {
             return;
         }
-        let step = if dx != 0 && dy != 0 {
-            self.hero_speed * 7071 / 10000
-        } else {
-            self.hero_speed
-        };
+        let (sx, sy) = step_components(dx, dy, self.hero_speed);
         let Ok(mut pos) = self.world.get::<&mut Pos>(self.hero) else {
             return;
         };
-        pos.x += dx * step;
-        pos.y += dy * step;
+        pos.x += sx;
+        pos.y += sy;
     }
 
     pub fn seen(&self) -> Vec<(String, i32, i32)> {
@@ -208,6 +215,17 @@ impl Battle {
                 out.push((tag.key.clone(), hp.cur, pos.x));
             }
         }
+        out
+    }
+
+    pub fn enemies_xy(&self) -> Vec<(String, i32, i32)> {
+        let mut out = Vec::new();
+        for (_e, (tag, hp, pos)) in self.world.query::<(&Tag, &Hp, &Pos)>().iter() {
+            if hp.cur > 0 {
+                out.push((tag.key.clone(), pos.x, pos.y));
+            }
+        }
+        out.sort();
         out
     }
 
@@ -452,15 +470,18 @@ impl Battle {
 
     fn move_enemies(&mut self) {
         let tick = self.tick;
+        let (hx, hy) = self.hero_pos();
         for (_e, (pos, mv)) in self.world.query_mut::<(&mut Pos, &Move)>() {
-            let step = if tick < mv.until {
+            let speed = if tick < mv.until {
                 mv.base * mv.mul_milli / 1000
             } else {
                 mv.base
             };
-            if pos.x > 0 {
-                pos.x = (pos.x - step).max(0);
-            }
+            let dx = (hx - pos.x).signum();
+            let dy = (hy - pos.y).signum();
+            let (sx, sy) = step_components(dx, dy, speed);
+            pos.x += sx;
+            pos.y += sy;
         }
     }
 
