@@ -8,6 +8,31 @@ pub const EFFECT_KINDS: &[&str] = &["damage", "slow", "add_damage"];
 const TRIGGERS: &[&str] = &["interval", "hit", "pickup"];
 pub const DEFAULT_HERO_HP: i32 = 100;
 
+/// Что требуется от эффекта данного вида. Единственное место, где это записано:
+/// разбор, проверка и сообщение об ошибке берут правила отсюда.
+///
+/// Новый вид эффекта добавляется так: строка в `EFFECT_RULES` + функция-обработчик
+/// в реестре `sim::effect_table`. Тест `effect_rules_match_registry` не даст этим
+/// двум спискам разойтись.
+pub struct EffectRule {
+    pub kind: &'static str,
+    /// Требуется ли ненулевой amount.
+    pub needs_amount: bool,
+    /// Требуется ли factor (0..1) и ticks > 0.
+    pub needs_factor: bool,
+}
+
+pub const EFFECT_RULES: &[EffectRule] = &[
+    EffectRule { kind: "damage", needs_amount: true, needs_factor: false },
+    EffectRule { kind: "slow", needs_amount: false, needs_factor: true },
+    EffectRule { kind: "add_damage", needs_amount: true, needs_factor: false },
+];
+
+/// Правило по имени вида, либо None, если вид неизвестен.
+pub fn effect_rule(kind: &str) -> Option<&'static EffectRule> {
+    EFFECT_RULES.iter().find(|r| r.kind == kind)
+}
+
 #[derive(Debug)]
 pub struct LoadError {
     pub file: String,
@@ -99,6 +124,38 @@ pub struct Content {
     pub effects: HashMap<String, EffectSpec>,
     pub hero_hp: i32,
     pub hero_speed: i32,
+    /// Сид боя. Один и тот же сид даёт один и тот же бой.
+    pub seed: u64,
+    /// Числовые правила мира. Меняются из JSON, без пересборки кода.
+    pub limits: Limits,
+}
+
+/// То, что раньше было константами в коде. Теперь это данные:
+/// мод может переопределить любое из этих чисел.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Радиус подбора орбов.
+    pub pickup_radius: i32,
+    /// Порог касания врага.
+    pub contact_radius: i32,
+    /// Сколько врагов может жить одновременно.
+    pub max_alive: u32,
+    /// Максимум врагов в одном спавне волны.
+    pub max_spawn: u32,
+    /// Сколько подсевов-потоков допустимо (защита от вырождения).
+    pub max_effects_per_spell: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            pickup_radius: 100_000,
+            contact_radius: 1_000,
+            max_alive: 128,
+            max_spawn: 64,
+            max_effects_per_spell: 32,
+        }
+    }
 }
 
 pub fn load_dir(dir: &Path) -> Result<Content, LoadError> {
@@ -140,6 +197,8 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
     let mut effects: HashMap<String, (EffectSpec, String)> = HashMap::new();
     let mut spell_keys: HashMap<String, String> = HashMap::new();
     let mut hero: Option<(i32, i32, String)> = None;
+    let mut seed: Option<(u64, String)> = None;
+    let mut limits = Limits::default();
 
     for (path, file) in &paths {
         let text = fs::read_to_string(path)
@@ -155,6 +214,37 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
             .unwrap_or("core")
             .to_string();
 
+        if let Some(v) = root.get("seed") {
+            let n = v.as_u64().ok_or_else(|| err(file, "seed", "seed должен быть числом >= 0"))?;
+            if let Some((_, prev)) = &seed {
+                return Err(err(&format!("{prev} и {file}"), "seed", "дубль ключа"));
+            }
+            seed = Some((n, file.clone()));
+        }
+        if let Some(l) = root.get("limits") {
+            macro_rules! lim {
+                ($name:literal, $field:ident, $ty:ty, $min:expr) => {
+                    if let Some(v) = l.get($name) {
+                        let n = v.as_i64().ok_or_else(|| {
+                            err(file, concat!("limits.", $name), "должно быть целым")
+                        })?;
+                        if n < $min {
+                            return Err(err(
+                                file,
+                                concat!("limits.", $name),
+                                concat!("должно быть >= ", $min),
+                            ));
+                        }
+                        limits.$field = n as $ty;
+                    }
+                };
+            }
+            lim!("pickup_radius", pickup_radius, i32, 0);
+            lim!("contact_radius", contact_radius, i32, 0);
+            lim!("max_alive", max_alive, u32, 1);
+            lim!("max_spawn", max_spawn, u32, 1);
+            lim!("max_effects_per_spell", max_effects_per_spell, u32, 1);
+        }
         if let Some(h) = root.get("hero") {
             let hp = h.get("hp").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
             if hp <= 0 {
@@ -199,7 +289,7 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
         }
         if let Some(list) = root.get("waves") {
             for (i, item) in as_array(list, file, "waves")?.iter().enumerate() {
-                let wave = parse_wave(item, file, &mod_id, i)?;
+                let wave = parse_wave(item, file, &mod_id, i, limits.max_spawn)?;
                 if let Some(prev) = wave_files.insert(wave.key.clone(), file.clone()) {
                     return Err(err(&format!("{prev} и {file}"), &wave.key, "дубль ключа"));
                 }
@@ -248,6 +338,8 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
         effects: effects.into_iter().map(|(k, (d, _))| (k, d)).collect(),
         hero_hp: hero.as_ref().map(|(hp, _, _)| *hp).unwrap_or(DEFAULT_HERO_HP),
         hero_speed: hero.map(|(_, speed, _)| speed).unwrap_or(0),
+        seed: seed.map(|(n, _)| n).unwrap_or(0),
+        limits,
     })
 }
 
@@ -273,9 +365,8 @@ fn parse_one_effect(ef: &Value, file: &str, key: &str, i: usize) -> Result<Effec
         .and_then(|v| v.as_str())
         .ok_or_else(|| err(file, key, format!("эффект #{i} без kind")))?
         .to_string();
-    if !EFFECT_KINDS.contains(&kind.as_str()) {
-        return Err(err(file, key, format!("битая ссылка на эффект {kind}")));
-    }
+    let rule = effect_rule(&kind)
+        .ok_or_else(|| err(file, key, format!("битая ссылка на эффект {kind}")))?;
     let amount = ef.get("amount").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
     let ticks = ef.get("ticks").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
     let factor_milli = if let Some(v) = ef.get("factor") {
@@ -287,10 +378,14 @@ fn parse_one_effect(ef: &Value, file: &str, key: &str, i: usize) -> Result<Effec
     } else {
         1000
     };
-    if kind == "slow" && (ticks <= 0 || factor_milli <= 0) {
-        return Err(err(file, key, "slow требует factor и ticks"));
+    if rule.needs_factor && (ticks <= 0 || factor_milli <= 0) {
+        return Err(err(
+            file,
+            key,
+            format!("{kind} требует factor и ticks"),
+        ));
     }
-    if (kind == "damage" || kind == "add_damage") && amount == 0 {
+    if rule.needs_amount && amount == 0 {
         return Err(err(file, key, format!("{kind} требует amount")));
     }
     Ok(EffectSpec {
@@ -373,7 +468,13 @@ fn parse_enemy(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<E
     })
 }
 
-fn parse_wave(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<Wave, LoadError> {
+fn parse_wave(
+    item: &Value,
+    file: &str,
+    mod_id: &str,
+    index: usize,
+    limits_max_spawn: u32,
+) -> Result<Wave, LoadError> {
     let key = key_of(item, file, mod_id, index)?;
     let list = item
         .get("spawns")
@@ -387,8 +488,12 @@ fn parse_wave(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<Wa
             .ok_or_else(|| err(file, &key, "spawn без enemy"))?
             .to_string();
         let count = spawn.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-        if !(1..=64).contains(&count) {
-            return Err(err(file, &key, "count вне 1..64"));
+        if !(1..=limits_max_spawn as u64).contains(&(count as u64)) {
+            return Err(err(
+                file,
+                &key,
+                format!("count вне 1..{limits_max_spawn}"),
+            ));
         }
         spawns.push(Spawn { enemy, count });
     }

@@ -1,11 +1,18 @@
 //! C-ABI для Android: то, что вызывает Java/Kotlin через JNI.
 //!
 //! Здесь только входные точки, никакой логики: вся игра — в sim/content/render.
+//!
+//! Производительность: бой живёт между вызовами. Раньше `survivor_render_frame`
+//! заново читал JSON и прогонял бой с первого тика на каждый кадр — замер показал
+//! 11× дороже шага поверх готового состояния (examples/prof_reload.rs).
 
 use std::path::Path;
+use std::sync::Mutex;
 
 use crate::render::{Camera, Frame};
 use crate::{load_dir, Battle};
+
+static BATTLE: Mutex<Option<Battle>> = Mutex::new(None);
 
 /// Версия сборки — приложение может показать её и проверить, что .so свежая.
 #[no_mangle]
@@ -13,56 +20,105 @@ pub extern "C" fn survivor_version() -> u32 {
     crate::VERSION_CODE
 }
 
-/// Прогнать бой из каталога с JSON и сохранить кадр в PNG.
-/// Возвращает 0 при успехе, иначе код ошибки (см. survivor_last_error).
-#[no_mangle]
-pub extern "C" fn survivor_render_frame(
-    content_dir: *const std::os::raw::c_char,
-    out_png: *const std::os::raw::c_char,
-    ticks: u32,
-    width: u32,
-    height: u32,
-) -> i32 {
-    if content_dir.is_null() || out_png.is_null() {
-        return 2;
+unsafe fn cstr(p: *const std::os::raw::c_char) -> Option<String> {
+    if p.is_null() {
+        return None;
     }
-    let dir = match unsafe { std::ffi::CStr::from_ptr(content_dir) }.to_str() {
-        Ok(s) => s.to_string(),
-        Err(_) => return 3,
-    };
-    let out = match unsafe { std::ffi::CStr::from_ptr(out_png) }.to_str() {
-        Ok(s) => s.to_string(),
-        Err(_) => return 3,
-    };
+    std::ffi::CStr::from_ptr(p).to_str().ok().map(|s| s.to_string())
+}
 
+/// Загрузить бой из каталога с JSON и держать его в памяти.
+/// Возвращает 0 при успехе.
+#[no_mangle]
+pub extern "C" fn survivor_open(content_dir: *const std::os::raw::c_char) -> i32 {
+    let dir = match unsafe { cstr(content_dir) } {
+        Some(d) => d,
+        None => return 2,
+    };
     let content = match load_dir(Path::new(&dir)) {
         Ok(c) => c,
         Err(_) => return 4,
     };
-    let mut battle = match Battle::new(content) {
+    let battle = match Battle::new(content) {
         Ok(b) => b,
         Err(_) => return 5,
     };
-    if battle.run(ticks, None).is_err() {
+    match BATTLE.lock() {
+        Ok(mut g) => *g = Some(battle),
+        Err(_) => return 8,
+    }
+    0
+}
+
+/// Довести бой до абсолютного тика `tick` и сохранить кадр в PNG.
+/// Первый вызов загружает контент, дальше только шагает. Возвращает 0 при успехе.
+#[no_mangle]
+pub extern "C" fn survivor_render_frame(
+    content_dir: *const std::os::raw::c_char,
+    out_png: *const std::os::raw::c_char,
+    tick: u32,
+    width: u32,
+    height: u32,
+) -> i32 {
+    let dir = match unsafe { cstr(content_dir) } {
+        Some(d) => d,
+        None => return 2,
+    };
+    let out = match unsafe { cstr(out_png) } {
+        Some(o) => o,
+        None => return 3,
+    };
+
+    let mut guard = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    if guard.is_none() {
+        drop(guard);
+        let c = match std::ffi::CString::new(dir) {
+            Ok(c) => c,
+            Err(_) => return 3,
+        };
+        let code = survivor_open(c.as_ptr());
+        if code != 0 {
+            return code;
+        }
+        guard = match BATTLE.lock() {
+            Ok(g) => g,
+            Err(_) => return 8,
+        };
+    }
+
+    let battle = match guard.as_mut() {
+        Some(b) => b,
+        None => return 8,
+    };
+    if battle.run(tick, None).is_err() {
         return 6;
     }
     let (hx, hy) = battle.hero_pos();
-    let frame = Frame::render(&battle, width, height, Camera::new(hx, hy, 0.0008));
+    let frame = Frame::render(battle, width, height, Camera::new(hx, hy, 0.0008));
     match frame.save_png(Path::new(&out)) {
         Ok(()) => 0,
         Err(_) => 7,
     }
 }
 
+/// Сбросить бой: следующий кадр начнётся с загрузки контента.
+#[no_mangle]
+pub extern "C" fn survivor_reset() -> i32 {
+    if let Ok(mut g) = BATTLE.lock() {
+        *g = None;
+    }
+    0
+}
+
 /// Сколько живых врагов в бою из каталога. -1 при ошибке загрузки.
 #[no_mangle]
 pub extern "C" fn survivor_enemy_count(content_dir: *const std::os::raw::c_char) -> i32 {
-    if content_dir.is_null() {
-        return -1;
-    }
-    let dir = match unsafe { std::ffi::CStr::from_ptr(content_dir) }.to_str() {
-        Ok(s) => s.to_string(),
-        Err(_) => return -1,
+    let dir = match unsafe { cstr(content_dir) } {
+        Some(d) => d,
+        None => return -1,
     };
     let content = match load_dir(Path::new(&dir)) {
         Ok(c) => c,

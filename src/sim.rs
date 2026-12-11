@@ -3,9 +3,10 @@ use std::collections::HashMap;
 use hecs::{Entity, World};
 
 use crate::content::{Content, EffectSpec, EnemyDef, Spell, Trigger, Upgrade};
+use crate::rng::{sub_seed, Rng};
 
-const PICKUP_RADIUS: i32 = 100_000;
-const CONTACT_RADIUS: i32 = 1_000;
+const PICKUP_RADIUS_DEFAULT: i32 = 100_000;
+const CONTACT_RADIUS_DEFAULT: i32 = 1_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ev {
@@ -62,9 +63,16 @@ struct LiveSpell {
 type ApplyFn = fn(&mut Battle, Entity, &EffectSpec, &str);
 
 /// Соприкасаются ли два тела по конечным позициям тика.
-/// Граница включительная: ровно на расстоянии CONTACT_RADIUS по каждой оси — уже касание.
+/// Граница включительная: ровно на расстоянии CONTACT_RADIUS_DEFAULT по каждой оси — уже касание.
+/// Это вариант с радиусом по умолчанию; бой использует `touching_with` и берёт
+/// радиус из контента.
 pub fn touching(ax: i32, ay: i32, bx: i32, by: i32) -> bool {
-    (ax - bx).abs() <= CONTACT_RADIUS && (ay - by).abs() <= CONTACT_RADIUS
+    touching_with(ax, ay, bx, by, CONTACT_RADIUS_DEFAULT)
+}
+
+/// То же, но с явным радиусом касания.
+pub fn touching_with(ax: i32, ay: i32, bx: i32, by: i32, radius: i32) -> bool {
+    (ax - bx).abs() <= radius && (ay - by).abs() <= radius
 }
 
 /// Шаг по осям: по оси ровно speed, по диагонали нормированно (1/√2 ≈ 7071/10000),
@@ -83,6 +91,8 @@ pub struct Battle {
     hero: Entity,
     hero_speed: i32,
     hero_dir: (i32, i32),
+    seed: u64,
+    limits: crate::content::Limits,
     tick: u32,
     spells: Vec<LiveSpell>,
     enemies: HashMap<String, EnemyDef>,
@@ -113,6 +123,8 @@ impl Battle {
             hero,
             hero_speed: content.hero_speed,
             hero_dir: (0, 0),
+            seed: content.seed,
+            limits: content.limits,
             tick: 0,
             spells: content
                 .spells
@@ -343,7 +355,7 @@ impl Battle {
         for (_e, (tag, hp, pos, touch)) in self.world.query::<(&Tag, &Hp, &Pos, &Touch)>().iter() {
             if hp.cur > 0
                 && touch.damage > 0
-                && touching(hx, hy, pos.x, pos.y)
+                && touching_with(hx, hy, pos.x, pos.y, self.limits.contact_radius)
             {
                 total += touch.damage;
                 names.push(tag.key.clone());
@@ -521,7 +533,8 @@ impl Battle {
             .query::<(&Xp, &Pos)>()
             .iter()
             .filter(|(_, (_, pos))| {
-                (pos.x - hx).abs() <= PICKUP_RADIUS && (pos.y - hy).abs() <= PICKUP_RADIUS
+                (pos.x - hx).abs() <= self.limits.pickup_radius
+                    && (pos.y - hy).abs() <= self.limits.pickup_radius
             })
             .map(|(e, (xp, _))| (e, xp.value))
             .collect();
@@ -628,11 +641,17 @@ impl Battle {
         })?;
         let mut n = 0i32;
         let mut total = 0u32;
+        // Отдельный поток на спавн этой волны: число атак в бою не должно
+        // сдвигать позиции врагов следующих волн.
+        let mut spawn_rng = Rng::new(sub_seed(self.seed, "spawn", index as u64));
         for spawn in &wave.spawns {
             total += spawn.count;
-            if total > 128 {
+            if total > self.limits.max_alive {
                 return Err(PlayError {
-                    detail: "волна просит больше 128 живых, пул не растёт".into(),
+                    detail: format!(
+                        "волна просит больше {} живых, пул не растёт",
+                        self.limits.max_alive
+                    ),
                     key: wave.key.clone(),
                 });
             }
@@ -644,7 +663,20 @@ impl Battle {
                 self.named.get(k).cloned().map(|spec| OnHit { key: k.clone(), spec })
             });
             for _ in 0..spawn.count {
-                let pos = Pos { x: 80_000, y: n * 5_000 };
+                // Сид не задан — фиксированная раскладка (удобно для тестов и отладки).
+                // Сид задан — позиция из потока спавна: одинаковый сид даёт одинаковые
+                // точки, разные сиды — разные.
+                let pos = if self.seed == 0 {
+                    Pos { x: 80_000, y: n * 5_000 }
+                } else {
+                    let angle =
+                        spawn_rng.range(0, 3600) as f32 * 0.1 * std::f32::consts::PI / 180.0;
+                    let radius = spawn_rng.range(70_000, 95_000);
+                    Pos {
+                        x: (radius as f32 * angle.cos()) as i32,
+                        y: (radius as f32 * angle.sin()) as i32 + n * 1_000,
+                    }
+                };
                 let hp = Hp { cur: def.hp };
                 let mv = Move { base: def.speed, mul_milli: 1000, until: 0 };
                 let tag = Tag { key: def.key.clone() };

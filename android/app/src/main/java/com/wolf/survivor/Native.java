@@ -27,6 +27,12 @@ public final class Native {
     /** Сколько живых врагов в бою из каталога. -1 при ошибке загрузки. */
     public static native int enemyCount(String contentDir);
 
+    /** Загрузить бой и держать его в памяти между кадрами. */
+    public static native int open(String contentDir);
+
+    /** Сбросить бой: следующий кадр начнётся с загрузки контента. */
+    public static native void reset();
+
     /** Человекочитаемый смысл кода возврата из нативной части. */
     public static String describe(int code) {
         switch (code) {
@@ -37,6 +43,7 @@ public final class Native {
             case 5: return "battle failed to start";
             case 6: return "battle run failed";
             case 7: return "png write failed";
+            case 8: return "battle lock poisoned";
             case -1: return "content load failed";
             default: return "unknown code " + code;
         }

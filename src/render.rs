@@ -46,9 +46,16 @@ pub struct Frame {
 
 impl Frame {
     pub fn new(width: u32, height: u32) -> Self {
-        let mut pixels = Vec::with_capacity((width * height * 3) as usize);
-        for _ in 0..(width * height) {
-            pixels.extend_from_slice(&BG);
+        // Одна строка фона, размноженная на всю высоту: без вызова
+        // extend_from_slice на каждый пиксель (было 2.6 млн вызовов на кадр).
+        let stride = (width * 3) as usize;
+        let mut row = Vec::with_capacity(stride);
+        for _ in 0..width {
+            row.extend_from_slice(&BG);
+        }
+        let mut pixels = Vec::with_capacity(stride * height as usize);
+        for _ in 0..height {
+            pixels.extend_from_slice(&row);
         }
         Self { width, height, pixels }
     }
@@ -69,14 +76,44 @@ impl Frame {
         self.pixels[i..i + 3].copy_from_slice(&color);
     }
 
-    fn disc(&mut self, cx: i32, cy: i32, radius: i32, color: [u8; 3]) {
+    /// Залить горизонтальный отрезок строки `y` от `x0` до `x1` включительно.
+    /// Отрезок обрезается по границам кадра один раз, а не на каждый пиксель.
+    fn hline(&mut self, y: i32, x0: i32, x1: i32, color: [u8; 3]) {
+        if y < 0 || y >= self.height as i32 || x1 < x0 {
+            return;
+        }
+        let lo = x0.max(0) as u32;
+        let hi = x1.min(self.width as i32 - 1);
+        if hi < 0 || (hi as u32) < lo {
+            return;
+        }
+        let start = ((y as u32 * self.width + lo) * 3) as usize;
+        let end = ((y as u32 * self.width + hi as u32) * 3) as usize + 3;
+        for chunk in self.pixels[start..end].chunks_exact_mut(3) {
+            chunk.copy_from_slice(&color);
+        }
+    }
+
+    /// Залить диск. Публичный, чтобы тест мог сверить его с эталонной формулой
+    /// пиксель в пиксель.
+    pub fn disc(&mut self, cx: i32, cy: i32, radius: i32, color: [u8; 3]) {
+        // Границы кадра проверяются один раз на строку (в hline), а не на пиксель.
         let r2 = radius * radius;
         for dy in -radius..=radius {
-            for dx in -radius..=radius {
-                if dx * dx + dy * dy <= r2 {
-                    self.put(cx + dx, cy + dy, color);
-                }
+            let y = cy + dy;
+            if y < 0 || y >= self.height as i32 {
+                continue;
             }
+            // dx, при которых dx² + dy² <= r²  → |dx| <= sqrt(r² - dy²)
+            let rem = r2 - dy * dy;
+            if rem < 0 {
+                continue;
+            }
+            let mut dx = 0;
+            while (dx + 1) * (dx + 1) <= rem {
+                dx += 1;
+            }
+            self.hline(y, cx - dx, cx + dx, color);
         }
     }
 
