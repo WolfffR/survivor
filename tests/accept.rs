@@ -894,3 +894,60 @@ fn timed_waves_do_not_wait_for_clearing() {
         "вторая волна пришла, хотя первая не зачищена"
     );
 }
+
+#[test]
+fn victory_only_after_last_timed_wave_is_cleared() {
+    let dir = scratch("timed-victory");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core","hero":{"hp":100,"speed":0},
+            "enemies":[{"id":"slime","hp":10,"speed":0}],
+            "spells":[{"id":"bolt","trigger":{"kind":"interval","every":1},"effects":[{"kind":"damage","amount":10}]}],
+            "waves":[
+              {"id":"first","at":1,"spawns":[{"enemy":"core:slime","count":1}]},
+              {"id":"last","at":20,"spawns":[{"enemy":"core:slime","count":1}]}
+            ]}"#,
+    );
+    let mut battle = battle(&dir);
+
+    // первая волна пришла и зачищена, поле пусто — но победы нет, вторая ещё не наступила
+    battle.run(5, None).unwrap();
+    assert_eq!(battle.living().len(), 0, "первая волна зачищена");
+    assert_eq!(battle.orb_count(), 0, "орбы тоже собраны");
+    assert!(
+        !battle.events.iter().any(|e| matches!(e, Ev::Done)),
+        "победы быть не должно, последняя волна ещё не пришла"
+    );
+
+    // на тике последней волны враг появился — победы всё ещё нет
+    battle.run(21, None).unwrap();
+    assert_eq!(battle.living().len(), 0, "враг последней волны уже убит болтом");
+
+    // бой должен закончиться победой: все волны заспавнены и поле чисто
+    assert!(
+        battle.events.iter().any(|e| matches!(e, Ev::Done)),
+        "после зачистки последней волны должна быть победа"
+    );
+}
+
+#[test]
+fn no_victory_while_last_timed_wave_enemy_is_alive() {
+    let dir = scratch("timed-no-victory");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core","hero":{"hp":100,"speed":0},
+            "enemies":[{"id":"slime","hp":100000,"speed":0}],
+            "waves":[
+              {"id":"only","at":3,"spawns":[{"enemy":"core:slime","count":1}]}
+            ]}"#,
+    );
+    let mut battle = battle(&dir);
+    battle.run(50, None).unwrap();
+    assert_eq!(battle.living().len(), 1, "враг жив");
+    assert!(
+        !battle.events.iter().any(|e| matches!(e, Ev::Done)),
+        "пока жив враг последней волны, победы нет"
+    );
+}
