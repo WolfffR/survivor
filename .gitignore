@@ -1,1 +1,5 @@
 /target
+/.android-build
+*.apk
+/.hermes
+/skills-lock.json
