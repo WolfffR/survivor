@@ -5,6 +5,7 @@ use hecs::{Entity, World};
 use crate::content::{Content, EffectSpec, EnemyDef, Spell, Trigger, Upgrade};
 
 const PICKUP_RADIUS: i32 = 100_000;
+const CONTACT_RADIUS: i32 = 1_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ev {
@@ -15,6 +16,8 @@ pub enum Ev {
     Pickup { xp: i32 },
     Choice { options: Vec<String> },
     Chosen { key: String, bonus: i32 },
+    Touch { damage: i32, hp_after: i32 },
+    HeroDown,
     Done,
 }
 
@@ -49,6 +52,7 @@ struct Xp { value: i32 }
 struct Hero;
 struct Bonus { damage: i32 }
 struct Shot { damage: i32, target: Entity }
+struct Touch { damage: i32 }
 
 struct LiveSpell {
     spell: Spell,
@@ -81,7 +85,7 @@ impl Battle {
             return Err(PlayError { detail: "нет волн".into(), key: "-".into() });
         }
         let mut world = World::new();
-        let hero = world.spawn((Pos { x: 0, y: 0 }, Hero, Bonus { damage: 0 }));
+        let hero = world.spawn((Pos { x: 0, y: 0 }, Hp { cur: content.hero_hp }, Hero, Bonus { damage: 0 }));
         let effects = effect_table();
         let mut battle = Self {
             world,
@@ -148,6 +152,10 @@ impl Battle {
 
     pub fn orb_count(&self) -> usize {
         self.world.query::<&Xp>().iter().count()
+    }
+
+    pub fn hero_hp(&self) -> i32 {
+        self.world.get::<&Hp>(self.hero).map(|h| h.cur).unwrap_or(0)
     }
 
     pub fn seen(&self) -> Vec<(String, i32, i32)> {
@@ -227,8 +235,48 @@ impl Battle {
         self.fire_intervals()?;
         self.move_enemies();
         self.reap()?;
+        self.apply_contact()?;
+        if self.done {
+            return Ok(());
+        }
         self.collect_orbs()?;
         self.check_clear()?;
+        Ok(())
+    }
+
+    fn apply_contact(&mut self) -> Result<(), PlayError> {
+        let mut total = 0i32;
+        let mut names: Vec<String> = Vec::new();
+        for (_e, (tag, hp, pos, touch)) in self.world.query::<(&Tag, &Hp, &Pos, &Touch)>().iter() {
+            if hp.cur > 0
+                && touch.damage > 0
+                && pos.x.abs() <= CONTACT_RADIUS
+                && pos.y.abs() <= CONTACT_RADIUS
+            {
+                total += touch.damage;
+                names.push(tag.key.clone());
+            }
+        }
+        if total == 0 {
+            return Ok(());
+        }
+        let Ok(mut hero) = self.world.get::<&mut Hp>(self.hero) else {
+            return Ok(());
+        };
+        hero.cur -= total;
+        let after = hero.cur;
+        drop(hero);
+        self.log.push(format!(
+            "тик {}: герой коснулся {} , урон {total}, hp {after}",
+            self.tick,
+            names.join(", ")
+        ));
+        self.events.push(Ev::Touch { damage: total, hp_after: after });
+        if after <= 0 {
+            self.done = true;
+            self.log.push("бой окончен: герой погиб".into());
+            self.events.push(Ev::HeroDown);
+        }
         Ok(())
     }
 
@@ -448,10 +496,11 @@ impl Battle {
                 let hp = Hp { cur: def.hp };
                 let mv = Move { base: def.speed, mul_milli: 1000, until: 0 };
                 let tag = Tag { key: def.key.clone() };
+                let touch = Touch { damage: def.damage };
                 if let Some(hit) = on_hit.clone() {
-                    self.world.spawn((pos, hp, mv, tag, hit));
+                    self.world.spawn((pos, hp, mv, tag, touch, hit));
                 } else {
-                    self.world.spawn((pos, hp, mv, tag));
+                    self.world.spawn((pos, hp, mv, tag, touch));
                 }
                 self.log.push(format!("волна {}: спавн {}", wave.key, def.key));
                 self.events.push(Ev::Spawn {
@@ -466,7 +515,7 @@ impl Battle {
 
     fn nearest_living(&self) -> Option<Entity> {
         let mut best: Option<(Entity, i64)> = None;
-        for (e, (hp, pos)) in self.world.query::<(&Hp, &Pos)>().iter() {
+        for (e, (hp, pos)) in self.world.query::<(&Tag, &Hp, &Pos)>().iter().map(|(e, (_, hp, pos))| (e, (hp, pos))) {
             if hp.cur <= 0 {
                 continue;
             }
@@ -479,7 +528,11 @@ impl Battle {
     }
 
     fn living_count(&self) -> usize {
-        self.world.query::<&Hp>().iter().filter(|(_, hp)| hp.cur > 0).count()
+        self.world
+            .query::<(&Tag, &Hp)>()
+            .iter()
+            .filter(|(_, (_, hp))| hp.cur > 0)
+            .count()
     }
 
     fn name_of(&self, e: Entity) -> String {

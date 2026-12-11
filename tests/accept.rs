@@ -558,3 +558,98 @@ fn bolt_damage(b: &Battle) -> Vec<i32> {
         })
         .collect()
 }
+
+#[test]
+fn contact_damage_is_exact_per_tick_and_enemy_damage_dealt_is_unchanged() {
+    let dir = scratch("contact");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core","hero":{"hp":100},
+            "enemies":[{"id":"slime","hp":100000,"speed":80000,"damage":7}],
+            "spells":[{"id":"bolt","trigger":{"kind":"interval","every":1},"effects":[{"kind":"damage","amount":10}]}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":1}]}]}"#,
+    );
+    let mut battle = battle(&dir);
+    assert_eq!(battle.hero_hp(), 100);
+    battle.run(5, None).unwrap();
+    assert_eq!(battle.tick(), 5);
+    assert_eq!(battle.hero_hp(), 65);
+    let touches: Vec<i32> = battle
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Ev::Touch { damage, .. } => Some(*damage),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(touches, vec![7, 7, 7, 7, 7]);
+    let dealt: Vec<i32> = battle
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Ev::Hit { spell, damage, .. } if spell == "core:bolt" => Some(*damage),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dealt, vec![10, 10, 10, 10, 10]);
+}
+
+#[test]
+fn hero_dies_exactly_when_hp_reaches_zero() {
+    let dir = scratch("hero-down");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core","hero":{"hp":20},
+            "enemies":[{"id":"slime","hp":100000,"speed":80000,"damage":7}],
+            "spells":[{"id":"bolt","trigger":{"kind":"interval","every":1000},"effects":[{"kind":"damage","amount":10}]}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":1}]}]}"#,
+    );
+    let mut battle = battle(&dir);
+    assert_eq!(battle.run(10, None).unwrap(), Status::Done);
+    assert_eq!(battle.tick(), 3);
+    assert_eq!(battle.hero_hp(), -1);
+    assert!(battle.events.iter().any(|e| matches!(e, Ev::HeroDown)));
+    let touches = battle.events.iter().filter(|e| matches!(e, Ev::Touch { .. })).count();
+    assert_eq!(touches, 3);
+}
+
+#[test]
+fn contact_boundary_is_inclusive_at_one_thousand() {
+    let inside = scratch("contact-inside");
+    let outside = scratch("contact-outside");
+    // скорость подобрана так, чтобы после первого тика враг встал ровно на x=1000 или x=1001
+    for (dir, speed) in [(&inside, 79000), (&outside, 78999)] {
+        write(
+            dir,
+            "c.json",
+            &format!(
+                r#"{{"mod":"core","hero":{{"hp":100}},
+                "enemies":[{{"id":"slime","hp":100000,"speed":{speed},"damage":7}}],
+                "spells":[{{"id":"bolt","trigger":{{"kind":"interval","every":1000}},"effects":[{{"kind":"damage","amount":10}}]}}],
+                "waves":[{{"id":"w1","spawns":[{{"enemy":"core:slime","count":1}}]}}]}}"#
+            ),
+        );
+    }
+
+    let mut near = battle(&inside);
+    near.run(1, None).unwrap();
+    assert_eq!(near.seen()[0].2, 1000);
+    assert_eq!(near.hero_hp(), 93);
+    let near_touches: Vec<i32> = near
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Ev::Touch { damage, .. } => Some(*damage),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(near_touches, vec![7]);
+
+    let mut far = battle(&outside);
+    far.run(1, None).unwrap();
+    assert_eq!(far.seen()[0].2, 1001);
+    assert_eq!(far.hero_hp(), 100);
+    assert!(!far.events.iter().any(|e| matches!(e, Ev::Touch { .. })));
+}

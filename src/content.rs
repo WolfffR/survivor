@@ -6,6 +6,7 @@ use serde_json::Value;
 
 pub const EFFECT_KINDS: &[&str] = &["damage", "slow", "add_damage"];
 const TRIGGERS: &[&str] = &["interval", "hit", "pickup"];
+pub const DEFAULT_HERO_HP: i32 = 100;
 
 #[derive(Debug)]
 pub struct LoadError {
@@ -63,6 +64,7 @@ pub struct EnemyDef {
     pub file: String,
     pub hp: i32,
     pub speed: i32,
+    pub damage: i32,
     pub on_hit: Option<String>,
 }
 
@@ -93,6 +95,7 @@ pub struct Content {
     pub waves: Vec<Wave>,
     pub upgrades: HashMap<String, Upgrade>,
     pub effects: HashMap<String, EffectSpec>,
+    pub hero_hp: i32,
 }
 
 pub fn load_dir(dir: &Path) -> Result<Content, LoadError> {
@@ -133,6 +136,7 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
     let mut upgrades: HashMap<String, (Upgrade, String)> = HashMap::new();
     let mut effects: HashMap<String, (EffectSpec, String)> = HashMap::new();
     let mut spell_keys: HashMap<String, String> = HashMap::new();
+    let mut hero: Option<(i32, String)> = None;
 
     for (path, file) in &paths {
         let text = fs::read_to_string(path)
@@ -148,6 +152,16 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
             .unwrap_or("core")
             .to_string();
 
+        if let Some(h) = root.get("hero") {
+            let hp = h.get("hp").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            if hp <= 0 {
+                return Err(err(file, "hero", "hp героя должен быть > 0"));
+            }
+            if let Some((_, prev)) = &hero {
+                return Err(err(&format!("{prev} и {file}"), "hero", "дубль ключа"));
+            }
+            hero = Some((hp, file.clone()));
+        }
         if let Some(list) = root.get("effects") {
             for (i, item) in as_array(list, file, "effects")?.iter().enumerate() {
                 let key = key_of(item, file, &mod_id, i)?;
@@ -225,6 +239,7 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
         waves,
         upgrades: upgrades.into_iter().map(|(k, (d, _))| (k, d)).collect(),
         effects: effects.into_iter().map(|(k, (d, _))| (k, d)).collect(),
+        hero_hp: hero.map(|(hp, _)| hp).unwrap_or(DEFAULT_HERO_HP),
     })
 }
 
@@ -336,11 +351,16 @@ fn parse_enemy(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<E
         .get("on_hit")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
+    let damage = item.get("damage").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+    if damage < 0 {
+        return Err(err(file, &key, "damage не может быть отрицательным"));
+    }
     Ok(EnemyDef {
         key,
         file: file.to_string(),
         hp,
         speed,
+        damage,
         on_hit,
     })
 }
