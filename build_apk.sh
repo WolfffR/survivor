@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Сборка debug-APK без gradle: aapt2 -> javac -> d8 -> zipalign -> apksigner.
+# Каждый шаг проверяется по результату, а не по коду возврата предыдущего.
+set -euo pipefail
+
+SDK=${ANDROID_HOME:-/opt/android-sdk}
+BT="$SDK/build-tools/34.0.0"
+PLATFORM="$SDK/platforms/android-34/android.jar"
+PROJ=/root/projects/survivor
+AND="$PROJ/android"
+BUILD="$PROJ/.android-build"
+PKG=com.wolf.survivor
+PKG_PATH=${PKG//./\/}
+MIN_SDK=24
+TARGET_SDK=34
+
+[ -x "$BT/aapt2" ] || { echo "нет aapt2 в $BT" >&2; exit 2; }
+[ -f "$PLATFORM" ] || { echo "нет android.jar: $PLATFORM" >&2; exit 2; }
+
+rm -rf "$BUILD"
+mkdir -p "$BUILD"/{res,compiled,classes,dex,apk}
+
+# 1. Ресурсы: манифест + res -> бинарный APK-контейнер
+mkdir -p "$AND/app/src/main/res"
+
+FLATS=""
+if [ -n "$(find "$AND/app/src/main/res" -name '*.xml' -print -quit 2>/dev/null)" ]; then
+  "$BT/aapt2" compile --dir "$AND/app/src/main/res" -o "$BUILD/compiled"
+  FLATS=$(find "$BUILD/compiled" -name '*.flat' -printf '%p ')
+  [ -n "$FLATS" ] || { echo "aapt2 compile не дал .flat" >&2; exit 3; }
+fi
+
+# shellcheck disable=SC2086
+"$BT/aapt2" link \
+  -o "$BUILD/apk/base.apk" \
+  -I "$PLATFORM" \
+  --manifest "$AND/app/src/main/AndroidManifest.xml" \
+  --min-sdk-version "$MIN_SDK" \
+  --target-sdk-version "$TARGET_SDK" \
+  -A "$AND/app/src/main/assets" \
+  --java "$BUILD/gen" \
+  --auto-add-overlay \
+  $FLATS
+
+[ -f "$BUILD/apk/base.apk" ] || { echo "aapt2 link не дал base.apk" >&2; exit 3; }
+
+# 2. Java: R.java (сгенерирован aapt2) + наш код -> .class
+JAVA_SRC=("$AND/app/src/main/java/$PKG_PATH"/*.java)
+[ ${#JAVA_SRC[@]} -gt 0 ] || { echo "нет java-исходников" >&2; exit 4; }
+javac -source 8 -target 8 -encoding UTF-8 \
+  -bootclasspath "$PLATFORM" \
+  -classpath "$PLATFORM" \
+  -d "$BUILD/classes" \
+  "${JAVA_SRC[@]}" 2>&1 | grep -vE 'bootstrap class path|source value 8|target value 8|deprecat' || true
+
+[ -d "$BUILD/classes/$PKG_PATH" ] || { echo "javac ничего не скомпилировал" >&2; exit 5; }
+
+# 3. dex
+"$BT/d8" --min-api "$MIN_SDK" --lib "$PLATFORM" \
+  --output "$BUILD/dex" \
+  $(find "$BUILD/classes" -name '*.class')
+
+[ -f "$BUILD/dex/classes.dex" ] || { echo "d8 не дал classes.dex" >&2; exit 6; }
+
+# 4. Собрать APK: base + classes.dex + нативная библиотека
+cp "$BUILD/apk/base.apk" "$BUILD/apk/unsigned.apk"
+(cd "$BUILD/dex" && zip -q "$BUILD/apk/unsigned.apk" classes.dex)
+
+SO="$PROJ/target/aarch64-linux-android/release/libsurvivor.so"
+[ -f "$SO" ] || { echo "нет libsurvivor.so, сначала build_android.sh" >&2; exit 7; }
+mkdir -p "$BUILD/lib/arm64-v8a"
+cp "$SO" "$BUILD/lib/arm64-v8a/libsurvivor.so"
+(cd "$BUILD/lib" && zip -q "$BUILD/apk/unsigned.apk" arm64-v8a/libsurvivor.so)
+
+# 5. Подпись debug-ключом (создаётся один раз)
+KS=${HOME}/.android/debug.keystore
+if [ ! -f "$KS" ]; then
+  mkdir -p "$(dirname "$KS")"
+  keytool -genkeypair -v -keystore "$KS" -storepass android -keypass android \
+    -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+    -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+fi
+
+"$BT/zipalign" -f 4 "$BUILD/apk/unsigned.apk" "$BUILD/apk/aligned.apk"
+"$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
+  --out "$PROJ/survivor-debug.apk" "$BUILD/apk/aligned.apk"
+
+[ -f "$PROJ/survivor-debug.apk" ] || { echo "APK не создан" >&2; exit 8; }
+
+# 6. Проверка результата: подпись, содержимое, ABI
+echo "--- проверка ---"
+"$BT/apksigner" verify --print-certs "$PROJ/survivor-debug.apk" | head -3
+unzip -l "$PROJ/survivor-debug.apk" | grep -E 'classes.dex|libsurvivor.so|AndroidManifest' || {
+  echo "в APK нет обязательных файлов" >&2; exit 9; }
+echo "ok: $PROJ/survivor-debug.apk ($(du -h "$PROJ/survivor-debug.apk" | cut -f1))"
