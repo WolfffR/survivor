@@ -1,0 +1,384 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+pub const EFFECT_KINDS: &[&str] = &["damage", "slow", "add_damage"];
+const TRIGGERS: &[&str] = &["interval", "hit", "pickup"];
+
+#[derive(Debug)]
+pub struct LoadError {
+    pub file: String,
+    pub key: String,
+    pub detail: String,
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: файл {}, ключ {}",
+            self.detail, self.file, self.key
+        )
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+fn err(file: &str, key: &str, detail: impl Into<String>) -> LoadError {
+    LoadError {
+        file: file.to_string(),
+        key: key.to_string(),
+        detail: detail.into(),
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct EffectSpec {
+    pub kind: String,
+    pub amount: i32,
+    pub factor_milli: i32,
+    pub ticks: i32,
+}
+
+#[derive(Clone, Debug)]
+pub enum Trigger {
+    Interval { every: u32 },
+    Hit,
+    Pickup,
+}
+
+#[derive(Clone, Debug)]
+pub struct Spell {
+    pub key: String,
+    pub file: String,
+    pub trigger: Trigger,
+    pub effects: Vec<EffectSpec>,
+}
+
+#[derive(Clone, Debug)]
+pub struct EnemyDef {
+    pub key: String,
+    pub file: String,
+    pub hp: i32,
+    pub speed: i32,
+    pub on_hit: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Spawn {
+    pub enemy: String,
+    pub count: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Wave {
+    pub key: String,
+    pub file: String,
+    pub spawns: Vec<Spawn>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Upgrade {
+    pub key: String,
+    pub file: String,
+    pub effects: Vec<EffectSpec>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Content {
+    pub spells: Vec<Spell>,
+    pub enemies: HashMap<String, EnemyDef>,
+    pub waves: Vec<Wave>,
+    pub upgrades: HashMap<String, Upgrade>,
+    pub effects: HashMap<String, EffectSpec>,
+}
+
+pub fn load_dir(dir: &Path) -> Result<Content, LoadError> {
+    load_dirs(&[dir])
+}
+
+pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
+    if dirs.is_empty() {
+        return Err(err("-", "-", "не переданы каталоги модов"));
+    }
+    let mut paths: Vec<(PathBuf, String)> = Vec::new();
+    for dir in dirs {
+        let mut found = Vec::new();
+        let entries = fs::read_dir(dir).map_err(|e| {
+            err(&dir.display().to_string(), "-", format!("не прочитать каталог: {e}"))
+        })?;
+        for entry in entries.filter_map(|e| e.ok()) {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("json") {
+                found.push(path);
+            }
+        }
+        found.sort();
+        if found.is_empty() {
+            return Err(err(&dir.display().to_string(), "-", "в каталоге нет json"));
+        }
+        let dir_name = dir.file_name().and_then(|s| s.to_str()).unwrap_or(".");
+        for path in found {
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("?").to_string();
+            paths.push((path, format!("{dir_name}/{name}")));
+        }
+    }
+
+    let mut spells = Vec::new();
+    let mut enemies: HashMap<String, (EnemyDef, String)> = HashMap::new();
+    let mut waves = Vec::new();
+    let mut wave_files: HashMap<String, String> = HashMap::new();
+    let mut upgrades: HashMap<String, (Upgrade, String)> = HashMap::new();
+    let mut effects: HashMap<String, (EffectSpec, String)> = HashMap::new();
+    let mut spell_keys: HashMap<String, String> = HashMap::new();
+
+    for (path, file) in &paths {
+        let text = fs::read_to_string(path)
+            .map_err(|e| err(file, "-", format!("не прочитать: {e}")))?;
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|e| err(file, "-", format!("битый json: {e}")))?;
+        let root = value
+            .as_object()
+            .ok_or_else(|| err(file, "-", "корень должен быть объектом"))?;
+        let mod_id = root
+            .get("mod")
+            .and_then(|v| v.as_str())
+            .unwrap_or("core")
+            .to_string();
+
+        if let Some(list) = root.get("effects") {
+            for (i, item) in as_array(list, file, "effects")?.iter().enumerate() {
+                let key = key_of(item, file, &mod_id, i)?;
+                let spec = parse_one_effect(item, file, &key, i)?;
+                if let Some((_, prev)) = effects.get(&key) {
+                    return Err(err(&format!("{prev} и {file}"), &key, "дубль ключа"));
+                }
+                effects.insert(key, (spec, file.clone()));
+            }
+        }
+        if let Some(list) = root.get("spells") {
+            for (i, item) in as_array(list, file, "spells")?.iter().enumerate() {
+                let spell = parse_spell(item, file, &mod_id, i)?;
+                if let Some(prev) = spell_keys.insert(spell.key.clone(), file.clone()) {
+                    return Err(err(&format!("{prev} и {file}"), &spell.key, "дубль ключа"));
+                }
+                spells.push(spell);
+            }
+        }
+        if let Some(list) = root.get("enemies") {
+            for (i, item) in as_array(list, file, "enemies")?.iter().enumerate() {
+                let enemy = parse_enemy(item, file, &mod_id, i)?;
+                if let Some((_, prev)) = enemies.get(&enemy.key) {
+                    return Err(err(&format!("{prev} и {file}"), &enemy.key, "дубль ключа"));
+                }
+                enemies.insert(enemy.key.clone(), (enemy, file.clone()));
+            }
+        }
+        if let Some(list) = root.get("waves") {
+            for (i, item) in as_array(list, file, "waves")?.iter().enumerate() {
+                let wave = parse_wave(item, file, &mod_id, i)?;
+                if let Some(prev) = wave_files.insert(wave.key.clone(), file.clone()) {
+                    return Err(err(&format!("{prev} и {file}"), &wave.key, "дубль ключа"));
+                }
+                waves.push(wave);
+            }
+        }
+        if let Some(list) = root.get("upgrades") {
+            for (i, item) in as_array(list, file, "upgrades")?.iter().enumerate() {
+                let up = parse_upgrade(item, file, &mod_id, i)?;
+                if let Some((_, prev)) = upgrades.get(&up.key) {
+                    return Err(err(&format!("{prev} и {file}"), &up.key, "дубль ключа"));
+                }
+                upgrades.insert(up.key.clone(), (up, file.clone()));
+            }
+        }
+    }
+
+    let enemy_keys: HashMap<String, String> = enemies
+        .iter()
+        .map(|(k, (_d, f))| (k.clone(), f.clone()))
+        .collect();
+    for wave in &waves {
+        for spawn in &wave.spawns {
+            if !enemy_keys.contains_key(&spawn.enemy) {
+                return Err(err(
+                    &wave.file,
+                    &wave.key,
+                    format!("битая ссылка {}", spawn.enemy),
+                ));
+            }
+        }
+    }
+    for (key, (enemy, file)) in &enemies {
+        if let Some(hit) = &enemy.on_hit {
+            if !effects.contains_key(hit) {
+                return Err(err(file, key, format!("битая ссылка {hit}")));
+            }
+        }
+    }
+
+    Ok(Content {
+        spells,
+        enemies: enemies.into_iter().map(|(k, (d, _))| (k, d)).collect(),
+        waves,
+        upgrades: upgrades.into_iter().map(|(k, (d, _))| (k, d)).collect(),
+        effects: effects.into_iter().map(|(k, (d, _))| (k, d)).collect(),
+    })
+}
+
+fn as_array<'a>(v: &'a Value, file: &str, what: &str) -> Result<&'a Vec<Value>, LoadError> {
+    v.as_array()
+        .ok_or_else(|| err(file, what, format!("{what} должен быть массивом")))
+}
+
+fn key_of(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<String, LoadError> {
+    let id = item
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| err(file, &format!("#{index}"), "нет id"))?;
+    if id.is_empty() || id.contains(':') {
+        return Err(err(file, id, "id пустой или содержит двоеточие"));
+    }
+    Ok(format!("{mod_id}:{id}"))
+}
+
+fn parse_one_effect(ef: &Value, file: &str, key: &str, i: usize) -> Result<EffectSpec, LoadError> {
+    let kind = ef
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| err(file, key, format!("эффект #{i} без kind")))?
+        .to_string();
+    if !EFFECT_KINDS.contains(&kind.as_str()) {
+        return Err(err(file, key, format!("битая ссылка на эффект {kind}")));
+    }
+    let amount = ef.get("amount").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+    let ticks = ef.get("ticks").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+    let factor_milli = if let Some(v) = ef.get("factor") {
+        let n = v.as_f64().ok_or_else(|| err(file, key, "factor не число"))?;
+        if !(0.0..=1.0).contains(&n) {
+            return Err(err(file, key, "factor вне 0..1"));
+        }
+        (n * 1000.0).round() as i32
+    } else {
+        1000
+    };
+    if kind == "slow" && (ticks <= 0 || factor_milli <= 0) {
+        return Err(err(file, key, "slow требует factor и ticks"));
+    }
+    if (kind == "damage" || kind == "add_damage") && amount == 0 {
+        return Err(err(file, key, format!("{kind} требует amount")));
+    }
+    Ok(EffectSpec {
+        kind,
+        amount,
+        factor_milli,
+        ticks,
+    })
+}
+
+fn parse_effects(item: &Value, file: &str, key: &str) -> Result<Vec<EffectSpec>, LoadError> {
+    let list = item
+        .get("effects")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| err(file, key, "нет effects"))?;
+    let mut out = Vec::new();
+    for (i, ef) in list.iter().enumerate() {
+        out.push(parse_one_effect(ef, file, key, i)?);
+    }
+    Ok(out)
+}
+
+fn parse_trigger(item: &Value, file: &str, key: &str) -> Result<Trigger, LoadError> {
+    let t = item
+        .get("trigger")
+        .ok_or_else(|| err(file, key, "нет trigger"))?;
+    let kind = t
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| err(file, key, "trigger без kind"))?;
+    if !TRIGGERS.contains(&kind) {
+        return Err(err(file, key, format!("неизвестный trigger {kind}")));
+    }
+    match kind {
+        "interval" => {
+            let every = t.get("every").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            if every == 0 {
+                return Err(err(file, key, "interval требует every > 0"));
+            }
+            Ok(Trigger::Interval { every })
+        }
+        "hit" => Ok(Trigger::Hit),
+        "pickup" => Ok(Trigger::Pickup),
+        _ => unreachable!(),
+    }
+}
+
+fn parse_spell(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<Spell, LoadError> {
+    let key = key_of(item, file, mod_id, index)?;
+    Ok(Spell {
+        trigger: parse_trigger(item, file, &key)?,
+        effects: parse_effects(item, file, &key)?,
+        file: file.to_string(),
+        key,
+    })
+}
+
+fn parse_enemy(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<EnemyDef, LoadError> {
+    let key = key_of(item, file, mod_id, index)?;
+    let hp = item.get("hp").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+    let speed = item.get("speed").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+    if hp <= 0 || speed <= 0 {
+        return Err(err(file, &key, "у врага hp и speed должны быть > 0"));
+    }
+    let on_hit = item
+        .get("on_hit")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    Ok(EnemyDef {
+        key,
+        file: file.to_string(),
+        hp,
+        speed,
+        on_hit,
+    })
+}
+
+fn parse_wave(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<Wave, LoadError> {
+    let key = key_of(item, file, mod_id, index)?;
+    let list = item
+        .get("spawns")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| err(file, &key, "нет spawns"))?;
+    let mut spawns = Vec::new();
+    for spawn in list {
+        let enemy = spawn
+            .get("enemy")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| err(file, &key, "spawn без enemy"))?
+            .to_string();
+        let count = spawn.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        if !(1..=64).contains(&count) {
+            return Err(err(file, &key, "count вне 1..64"));
+        }
+        spawns.push(Spawn { enemy, count });
+    }
+    if spawns.is_empty() {
+        return Err(err(file, &key, "волна без спавнов"));
+    }
+    Ok(Wave {
+        key,
+        file: file.to_string(),
+        spawns,
+    })
+}
+
+fn parse_upgrade(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<Upgrade, LoadError> {
+    let key = key_of(item, file, mod_id, index)?;
+    Ok(Upgrade {
+        effects: parse_effects(item, file, &key)?,
+        file: file.to_string(),
+        key,
+    })
+}

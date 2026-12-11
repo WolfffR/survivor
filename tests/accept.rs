@@ -1,0 +1,534 @@
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use survivor::{load_dir, load_dirs, Battle, Ev, Status};
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("surv-{name}-{n}"));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write(dir: &Path, name: &str, body: &str) {
+    fs::write(dir.join(name), body).unwrap();
+}
+
+fn battle(dir: &Path) -> Battle {
+    Battle::new(load_dir(dir).unwrap()).unwrap()
+}
+
+#[test]
+fn duplicate_key_names_file_and_key() {
+    let dir = scratch("dup");
+    let body = r#"{"mod":"core","enemies":[{"id":"slime","hp":10,"speed":1}]}"#;
+    write(&dir, "a.json", body);
+    write(&dir, "b.json", body);
+    let err = load_dir(&dir).unwrap_err().to_string();
+    assert!(err.contains("дубль ключа"), "{err}");
+    assert!(err.contains("core:slime"), "{err}");
+    assert!(err.contains("a.json"), "{err}");
+    assert!(err.contains("b.json"), "{err}");
+}
+
+#[test]
+fn broken_ref_names_file_and_key() {
+    let dir = scratch("ref");
+    write(
+        &dir,
+        "w.json",
+        r#"{"mod":"core","enemies":[{"id":"slime","hp":10,"speed":1}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:nope","count":1}]}]}"#,
+    );
+    let err = load_dir(&dir).unwrap_err().to_string();
+    assert!(err.contains("битая ссылка core:nope"), "{err}");
+    assert!(err.contains("w.json"), "{err}");
+    assert!(err.contains("core:w1"), "{err}");
+}
+
+#[test]
+fn json_damage_changes_the_hit_without_rebuild() {
+    let low = scratch("dmg-low");
+    let high = scratch("dmg-high");
+    for (dir, amount) in [(&low, 10), (&high, 25)] {
+        write(
+            dir,
+            "c.json",
+            &format!(
+                r#"{{"mod":"core",
+                "spells":[{{"id":"bolt","trigger":{{"kind":"interval","every":1}},"effects":[{{"kind":"damage","amount":{amount}}}]}}],
+                "enemies":[{{"id":"slime","hp":100,"speed":1000}}],
+                "waves":[{{"id":"w1","spawns":[{{"enemy":"core:slime","count":1}}]}}]}}"#
+            ),
+        );
+    }
+    let mut a = battle(&low);
+    let mut b = battle(&high);
+    a.run(1, None).unwrap();
+    b.run(1, None).unwrap();
+    let da = hit_damage(&a, "core:bolt");
+    let db = hit_damage(&b, "core:bolt");
+    assert_eq!(da, 10);
+    assert_eq!(db, 25);
+}
+
+#[test]
+fn added_enemy_spawns_from_json() {
+    let dir = scratch("enemy");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core",
+            "enemies":[{"id":"brute","hp":77,"speed":1000}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:brute","count":1}]}]}"#,
+    );
+    let b = battle(&dir);
+    assert!(b.events.iter().any(|e| matches!(e, Ev::Spawn { enemy, .. } if enemy == "core:brute")));
+    let living = b.living();
+    assert_eq!(living[0].0, "core:brute");
+    assert_eq!(living[0].1, 77);
+}
+
+#[test]
+fn added_spell_fires_without_a_content_match() {
+    let dir = scratch("spell");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core",
+            "spells":[
+              {"id":"bolt","trigger":{"kind":"interval","every":1},"effects":[{"kind":"damage","amount":10}]},
+              {"id":"spark","trigger":{"kind":"hit"},"effects":[{"kind":"damage","amount":3}]}
+            ],
+            "enemies":[{"id":"slime","hp":100,"speed":1000}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":1}]}]}"#,
+    );
+    let mut b = battle(&dir);
+    b.run(1, None).unwrap();
+    assert!(b.events.iter().any(|e| matches!(e, Ev::Hit { spell, damage, .. } if spell == "core:spark" && *damage == 3)));
+}
+
+#[test]
+fn slow_moves_from_hit_to_pickup_by_json_only() {
+    let hit = scratch("slow-hit");
+    let pick = scratch("slow-pick");
+    for (dir, trigger) in [(&hit, "hit"), (&pick, "pickup")] {
+        write(
+            dir,
+            "c.json",
+            &format!(
+                r#"{{"mod":"core",
+                "spells":[
+                  {{"id":"bolt","trigger":{{"kind":"interval","every":1}},"effects":[{{"kind":"damage","amount":30}}]}},
+                  {{"id":"chill","trigger":{{"kind":"{trigger}"}},"effects":[{{"kind":"slow","factor":0.5,"ticks":60}}]}}
+                ],
+                "enemies":[{{"id":"slime","hp":30,"speed":1000}}],
+                "waves":[{{"id":"w1","spawns":[{{"enemy":"core:slime","count":2}}]}}]}}"#
+            ),
+        );
+    }
+    let mut on_hit = battle(&hit);
+    let mut on_pick = battle(&pick);
+    on_hit.run(1, None).unwrap();
+    on_pick.run(1, None).unwrap();
+
+    let hit_slow = event_pos(&on_hit, |e| matches!(e, Ev::Slow { .. }));
+    let hit_pick = event_pos(&on_hit, |e| matches!(e, Ev::Pickup { .. }));
+    assert!(hit_slow < hit_pick, "замедление на попадании должно случиться до подбора");
+    assert!(on_hit.living().iter().all(|(_, _, _, mul, _)| *mul == 1000));
+
+    let pick_slow = event_pos(&on_pick, |e| matches!(e, Ev::Slow { .. }));
+    let pick_pick = event_pos(&on_pick, |e| matches!(e, Ev::Pickup { .. }));
+    assert!(pick_slow > pick_pick, "замедление на подборе должно случиться после подбора");
+    assert!(on_pick.living().iter().any(|(_, _, _, mul, until)| *mul == 500 && *until > on_pick.tick()));
+}
+
+#[test]
+fn slice_upgrade_then_next_wave() {
+    let mut b = battle(Path::new("content"));
+    let status = b.run(500, Some("core:sharp")).unwrap();
+    assert_eq!(status, Status::Done);
+    assert!(b.events.iter().any(|e| matches!(e, Ev::Chosen { key, bonus } if key == "core:sharp" && *bonus == 5)));
+    let chosen_at = event_pos(&b, |e| matches!(e, Ev::Chosen { .. }));
+    let later = b.events[chosen_at + 1..]
+        .iter()
+        .any(|e| matches!(e, Ev::Hit { damage, .. } if *damage == 15));
+    assert!(later, "после улучшения урон должен стать 15");
+    assert!(b.events.iter().any(|e| matches!(e, Ev::Spawn { wave, .. } if wave == "core:w2")));
+}
+
+fn hit_damage(b: &Battle, spell: &str) -> i32 {
+    b.events.iter().find_map(|e| match e {
+        Ev::Hit { spell: s, damage, .. } if s == spell => Some(*damage),
+        _ => None,
+    }).unwrap()
+}
+
+fn event_pos(b: &Battle, pred: impl Fn(&Ev) -> bool) -> usize {
+    b.events.iter().position(pred).unwrap()
+}
+
+#[test]
+fn two_mods_one_battle_and_cross_ref() {
+    let base = Path::new("content/base");
+    let addon = Path::new("content/addon");
+    let mut alone = Battle::new(load_dir(base).unwrap()).unwrap();
+    assert_eq!(alone.run(400, Some("base:sharp")).unwrap(), Status::Done);
+    assert!(!alone.events.iter().any(|e| matches!(e, Ev::Spawn { enemy, .. } if enemy == "addon:slime")));
+
+    let mut both = Battle::new(load_dirs(&[base, addon]).unwrap()).unwrap();
+    assert_eq!(both.run(400, Some("base:sharp")).unwrap(), Status::Done);
+    assert!(both.events.iter().any(|e| matches!(e, Ev::Spawn { enemy, .. } if enemy == "addon:slime")));
+    assert!(both.events.iter().any(|e| matches!(e, Ev::Slow { spell, target } if spell == "base:slow" && target == "addon:slime")));
+}
+
+#[test]
+fn key_collision_across_dirs_names_both_files() {
+    let root = scratch("collide");
+    let base = root.join("base");
+    let addon = root.join("addon");
+    fs::create_dir_all(&base).unwrap();
+    fs::create_dir_all(&addon).unwrap();
+    let body = r#"{"mod":"base","enemies":[{"id":"slime","hp":10,"speed":1}]}"#;
+    write(&base, "a.json", body);
+    write(&addon, "b.json", body);
+    let err = load_dirs(&[base.as_path(), addon.as_path()]).unwrap_err().to_string();
+    assert!(err.contains("дубль ключа"), "{err}");
+    assert!(err.contains("base:slime"), "{err}");
+    assert!(err.contains("base/a.json"), "{err}");
+    assert!(err.contains("addon/b.json"), "{err}");
+}
+
+#[test]
+fn cross_ref_works_in_either_directory_order() {
+    let base = Path::new("content/base");
+    let addon = Path::new("content/addon");
+    for dirs in [[addon, base], [base, addon]] {
+        let mut battle = Battle::new(load_dirs(&dirs).unwrap()).unwrap();
+        battle.run(400, Some("base:sharp")).unwrap();
+        assert!(battle.events.iter().any(|e| {
+            matches!(e, Ev::Slow { spell, target } if spell == "base:slow" && target == "addon:slime")
+        }));
+    }
+}
+
+#[test]
+fn missing_effect_ref_stops_before_battle() {
+    let root = scratch("missing");
+    let addon = root.join("addon");
+    fs::create_dir_all(&addon).unwrap();
+    write(
+        &addon,
+        "mod.json",
+        r#"{"mod":"addon","enemies":[{"id":"slime","hp":40,"speed":1000,"on_hit":"base:missing"}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"addon:slime","count":1}]}]}"#,
+    );
+    let err = load_dirs(&[Path::new("content/base"), addon.as_path()])
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("addon/mod.json"), "{err}");
+    assert!(err.contains("addon:slime"), "{err}");
+    assert!(err.contains("base:missing"), "{err}");
+}
+
+#[test]
+fn duplicate_addon_slime_exits_before_battle_either_order() {
+    let bin = std::env::var("CARGO_BIN_EXE_survivor").expect("нет бинарника теста");
+    let root = scratch("dup-addon");
+    let left = root.join("left");
+    let right = root.join("right");
+    fs::create_dir_all(&left).unwrap();
+    fs::create_dir_all(&right).unwrap();
+    let body = r#"{"mod":"addon","enemies":[{"id":"slime","hp":10,"speed":1}]}"#;
+    write(&left, "a.json", body);
+    write(&right, "b.json", body);
+    for (first, second) in [(&left, &right), (&right, &left)] {
+        let out = Command::new(&bin)
+            .args([
+                "--content",
+                first.to_str().unwrap(),
+                "--content",
+                second.to_str().unwrap(),
+                "--ticks",
+                "20",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty(), "{:?}", String::from_utf8_lossy(&out.stdout));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("addon:slime"), "{err}");
+        assert!(err.contains("left/a.json"), "{err}");
+        assert!(err.contains("right/b.json"), "{err}");
+    }
+}
+
+#[test]
+fn two_different_keys_load_in_either_order() {
+    let bin = std::env::var("CARGO_BIN_EXE_survivor").expect("нет бинарника теста");
+    let root = scratch("two-keys");
+    let left = root.join("left");
+    let right = root.join("right");
+    fs::create_dir_all(&left).unwrap();
+    fs::create_dir_all(&right).unwrap();
+    write(
+        &left,
+        "a.json",
+        r#"{"mod":"addon","enemies":[{"id":"slime","hp":10,"speed":1}],
+            "waves":[{"id":"w","spawns":[{"enemy":"addon:slime","count":1},{"enemy":"addon:bat","count":1}]}]}"#,
+    );
+    write(
+        &right,
+        "b.json",
+        r#"{"mod":"addon","enemies":[{"id":"bat","hp":12,"speed":1}]}"#,
+    );
+    for (first, second) in [(&left, &right), (&right, &left)] {
+        let out = Command::new(&bin)
+            .args([
+                "--content",
+                first.to_str().unwrap(),
+                "--content",
+                second.to_str().unwrap(),
+                "--ticks",
+                "1",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let log = String::from_utf8_lossy(&out.stdout);
+        assert!(log.contains("addon:slime"), "{log}");
+        assert!(log.contains("addon:bat"), "{log}");
+    }
+}
+
+#[test]
+fn slime_and_bat_files_load_in_either_order() {
+    let bin = std::env::var("CARGO_BIN_EXE_survivor").expect("нет бинарника теста");
+    let root = scratch("slime-bat");
+    let slime = root.join("slime");
+    let bat = root.join("bat");
+    fs::create_dir_all(&slime).unwrap();
+    fs::create_dir_all(&bat).unwrap();
+    write(
+        &slime,
+        "slime.json",
+        r#"{"mod":"addon","enemies":[{"id":"slime","hp":10,"speed":1}],
+            "waves":[{"id":"from-slime","spawns":[{"enemy":"addon:slime","count":1},{"enemy":"addon:bat","count":1}]}]}"#,
+    );
+    write(
+        &bat,
+        "bat.json",
+        r#"{"mod":"addon","enemies":[{"id":"bat","hp":12,"speed":1}],
+            "waves":[{"id":"from-bat","spawns":[{"enemy":"addon:bat","count":1},{"enemy":"addon:slime","count":1}]}]}"#,
+    );
+    for (first, second) in [(&slime, &bat), (&bat, &slime)] {
+        let out = Command::new(&bin)
+            .args([
+                "--content",
+                first.to_str().unwrap(),
+                "--content",
+                second.to_str().unwrap(),
+                "--ticks",
+                "1",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let log = String::from_utf8_lossy(&out.stdout);
+        assert!(log.contains("addon:slime"), "{log}");
+        assert!(log.contains("addon:bat"), "{log}");
+    }
+}
+
+#[test]
+fn one_loaded_enemy_moves_on_exactly_one_step() {
+    let dir = scratch("one-step");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core","enemies":[{"id":"slime","hp":30,"speed":1000}],
+            "spells":[{"id":"bolt","trigger":{"kind":"interval","every":100},"effects":[{"kind":"damage","amount":1}]}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":1}]}]}"#,
+    );
+    let mut battle = battle(&dir);
+    let before = battle.seen();
+    assert_eq!(before, vec![("core:slime".into(), 30, 80_000)]);
+    battle.step_once().unwrap();
+    assert_eq!(battle.tick(), 1);
+    assert_eq!(battle.seen(), vec![("core:slime".into(), 30, 79_000)]);
+    assert!(battle.events.iter().all(|e| !matches!(e, Ev::Hit { .. } | Ev::Kill { .. })));
+}
+
+#[test]
+fn preplaced_shot_hits_once_in_one_step() {
+    let dir = scratch("pre-shot");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core","enemies":[{"id":"slime","hp":30,"speed":1000}],
+            "spells":[{"id":"bolt","trigger":{"kind":"interval","every":100},"effects":[{"kind":"damage","amount":1}]}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":1}]}]}"#,
+    );
+    let mut battle = battle(&dir);
+    battle.place_shot(5).unwrap();
+    battle.step_once().unwrap();
+    assert_eq!(battle.tick(), 1);
+    let hits: Vec<_> = battle
+        .events
+        .iter()
+        .filter(|e| matches!(e, Ev::Hit { .. }))
+        .collect();
+    assert_eq!(hits.len(), 1);
+    assert!(matches!(hits[0], Ev::Hit { damage, hp_after, target, .. } if *damage == 5 && *hp_after == 25 && target == "core:slime"));
+    assert_eq!(battle.seen()[0].1, 25);
+}
+
+#[test]
+fn spent_shot_does_not_hit_again_on_the_next_step() {
+    let dir = scratch("spent-shot");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core","enemies":[{"id":"slime","hp":30,"speed":1000}],
+            "spells":[{"id":"bolt","trigger":{"kind":"interval","every":100},"effects":[{"kind":"damage","amount":1}]}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":1}]}]}"#,
+    );
+    let mut battle = battle(&dir);
+    battle.place_shot(5).unwrap();
+    battle.step_once().unwrap();
+    assert_eq!(battle.seen()[0].1, 25);
+    battle.step_once().unwrap();
+    assert_eq!(battle.tick(), 2);
+    let hits = battle.events.iter().filter(|e| matches!(e, Ev::Hit { .. })).count();
+    assert_eq!(hits, 1);
+    assert_eq!(battle.seen()[0].1, 25);
+}
+
+#[test]
+fn lethal_shot_leaves_no_living_target() {
+    let dir = scratch("lethal");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core","enemies":[{"id":"slime","hp":25,"speed":1000}],
+            "spells":[{"id":"bolt","trigger":{"kind":"interval","every":100},"effects":[{"kind":"damage","amount":1}]}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":1}]}]}"#,
+    );
+    let mut battle = battle(&dir);
+    assert_eq!(battle.living().len(), 1);
+    battle.place_shot(25).unwrap();
+    battle.step_once().unwrap();
+    assert!(battle.living().is_empty());
+    assert!(battle.seen().is_empty());
+    assert_eq!(battle.events.iter().filter(|e| matches!(e, Ev::Kill { .. })).count(), 1);
+    assert_eq!(battle.events.iter().filter(|e| matches!(e, Ev::Pickup { .. })).count(), 1);
+
+    battle.step_once().unwrap();
+    assert_eq!(battle.tick(), 2);
+    assert_eq!(battle.events.iter().filter(|e| matches!(e, Ev::Kill { .. })).count(), 1);
+    assert_eq!(battle.events.iter().filter(|e| matches!(e, Ev::Pickup { .. })).count(), 1);
+}
+
+#[test]
+fn two_shots_on_one_target_yield_single_kill_and_orb() {
+    let dir = scratch("two-shots");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core","enemies":[{"id":"slime","hp":25,"speed":1000}],
+            "spells":[{"id":"bolt","trigger":{"kind":"interval","every":100},"effects":[{"kind":"damage","amount":1}]}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":1}]}]}"#,
+    );
+    let mut battle = battle(&dir);
+    battle.place_shot(15).unwrap();
+    battle.place_shot(15).unwrap();
+    battle.step_once().unwrap();
+    assert!(battle.living().is_empty());
+    assert!(battle.seen().is_empty());
+    assert_eq!(battle.events.iter().filter(|e| matches!(e, Ev::Kill { .. })).count(), 1);
+    assert_eq!(battle.events.iter().filter(|e| matches!(e, Ev::Pickup { .. })).count(), 1);
+
+    battle.step_once().unwrap();
+    assert_eq!(battle.tick(), 2);
+    assert_eq!(battle.events.iter().filter(|e| matches!(e, Ev::Kill { .. })).count(), 1);
+    assert_eq!(battle.events.iter().filter(|e| matches!(e, Ev::Pickup { .. })).count(), 1);
+}
+
+#[test]
+fn two_targets_two_shots_each_die_independently() {
+    let dir = scratch("two-targets");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core",
+            "enemies":[{"id":"slime","hp":25,"speed":1000},{"id":"bat","hp":25,"speed":1000}],
+            "spells":[{"id":"bolt","trigger":{"kind":"interval","every":100},"effects":[{"kind":"damage","amount":1}]}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":1},{"enemy":"core:bat","count":1}]}]}"#,
+    );
+    let mut battle = battle(&dir);
+    assert_eq!(battle.living().len(), 2);
+    battle.place_shot_to(0, 15).unwrap();
+    battle.place_shot_to(1, 15).unwrap();
+    battle.place_shot_to(0, 15).unwrap();
+    battle.place_shot_to(1, 15).unwrap();
+    battle.step_once().unwrap();
+    assert!(battle.living().is_empty());
+    let kills = battle.events.iter().filter(|e| matches!(e, Ev::Kill { .. })).count();
+    assert_eq!(kills, 2);
+    let collected: i32 = battle
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Ev::Pickup { xp } => Some(*xp),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(collected, 2);
+
+    battle.step_once().unwrap();
+    assert_eq!(battle.tick(), 2);
+    assert_eq!(battle.events.iter().filter(|e| matches!(e, Ev::Kill { .. })).count(), 2);
+    let collected: i32 = battle
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Ev::Pickup { xp } => Some(*xp),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(collected, 2);
+    assert_eq!(battle.orb_count(), 0);
+}
+
+#[test]
+fn two_orbs_exist_before_collection() {
+    let dir = scratch("orbs-before");
+    write(
+        &dir,
+        "c.json",
+        r#"{"mod":"core","enemies":[{"id":"slime","hp":25,"speed":1000}],
+            "spells":[{"id":"bolt","trigger":{"kind":"interval","every":100},"effects":[{"kind":"damage","amount":1}]}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":23}]}]}"#,
+    );
+    let mut battle = battle(&dir);
+    assert_eq!(battle.living().len(), 23);
+    // цели 21 и 22 стоят на y = 105000 и 110000 — за радиусом подбора 100000
+    for idx in [21, 22] {
+        battle.place_shot_to(idx, 15).unwrap();
+        battle.place_shot_to(idx, 15).unwrap();
+    }
+    battle.step_once().unwrap();
+    assert_eq!(battle.events.iter().filter(|e| matches!(e, Ev::Kill { .. })).count(), 2);
+    assert_eq!(battle.orb_count(), 2);
+    let collected: i32 = battle
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Ev::Pickup { xp } => Some(*xp),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(collected, 0);
+}

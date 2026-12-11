@@ -1,0 +1,23 @@
+{
+  "mod": "base",
+  "effects": [
+    { "id": "slow", "kind": "slow", "factor": 0.5, "ticks": 60 }
+  ],
+  "spells": [
+    {
+      "id": "bolt",
+      "trigger": { "kind": "interval", "every": 30 },
+      "effects": [{ "kind": "damage", "amount": 30 }]
+    }
+  ],
+  "enemies": [
+    { "id": "slime", "hp": 30, "speed": 1000 }
+  ],
+  "waves": [
+    { "id": "w1", "spawns": [{ "enemy": "base:slime", "count": 1 }] },
+    { "id": "w2", "spawns": [{ "enemy": "base:slime", "count": 1 }] }
+  ],
+  "upgrades": [
+    { "id": "sharp", "effects": [{ "kind": "add_damage", "amount": 5 }] }
+  ]
+}

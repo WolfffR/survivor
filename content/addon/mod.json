@@ -1,0 +1,9 @@
+{
+  "mod": "addon",
+  "enemies": [
+    { "id": "slime", "hp": 40, "speed": 1000, "on_hit": "base:slow" }
+  ],
+  "waves": [
+    { "id": "w1", "spawns": [{ "enemy": "addon:slime", "count": 1 }] }
+  ]
+}

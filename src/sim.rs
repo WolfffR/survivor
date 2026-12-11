@@ -1,0 +1,551 @@
+use std::collections::HashMap;
+
+use hecs::{Entity, World};
+
+use crate::content::{Content, EffectSpec, EnemyDef, Spell, Trigger, Upgrade};
+
+const PICKUP_RADIUS: i32 = 100_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ev {
+    Spawn { wave: String, enemy: String },
+    Hit { spell: String, target: String, damage: i32, hp_after: i32 },
+    Slow { spell: String, target: String },
+    Kill { enemy: String },
+    Pickup { xp: i32 },
+    Choice { options: Vec<String> },
+    Chosen { key: String, bonus: i32 },
+    Done,
+}
+
+#[derive(Debug)]
+pub struct PlayError {
+    pub detail: String,
+    pub key: String,
+}
+
+impl std::fmt::Display for PlayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: ключ {}", self.detail, self.key)
+    }
+}
+
+impl std::error::Error for PlayError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Done,
+    NeedChoice,
+    Timeout,
+}
+
+struct Pos { x: i32, y: i32 }
+struct Hp { cur: i32 }
+struct Move { base: i32, mul_milli: i32, until: u32 }
+struct Tag { key: String }
+#[derive(Clone)]
+struct OnHit { key: String, spec: EffectSpec }
+struct Xp { value: i32 }
+struct Hero;
+struct Bonus { damage: i32 }
+struct Shot { damage: i32, target: Entity }
+
+struct LiveSpell {
+    spell: Spell,
+    next: u32,
+}
+
+type ApplyFn = fn(&mut Battle, Entity, &EffectSpec, &str);
+
+pub struct Battle {
+    world: World,
+    hero: Entity,
+    tick: u32,
+    spells: Vec<LiveSpell>,
+    enemies: HashMap<String, EnemyDef>,
+    waves: Vec<crate::content::Wave>,
+    upgrades: HashMap<String, Upgrade>,
+    named: HashMap<String, EffectSpec>,
+    wave_index: usize,
+    pending: bool,
+    chose: bool,
+    done: bool,
+    pub events: Vec<Ev>,
+    pub log: Vec<String>,
+    effects: HashMap<&'static str, ApplyFn>,
+}
+
+impl Battle {
+    pub fn new(content: Content) -> Result<Self, PlayError> {
+        if content.waves.is_empty() {
+            return Err(PlayError { detail: "нет волн".into(), key: "-".into() });
+        }
+        let mut world = World::new();
+        let hero = world.spawn((Pos { x: 0, y: 0 }, Hero, Bonus { damage: 0 }));
+        let effects = effect_table();
+        let mut battle = Self {
+            world,
+            hero,
+            tick: 0,
+            spells: content
+                .spells
+                .into_iter()
+                .map(|spell| {
+                    let next = match spell.trigger {
+                        Trigger::Interval { every } => every,
+                        _ => 0,
+                    };
+                    LiveSpell { spell, next }
+                })
+                .collect(),
+            enemies: content.enemies,
+            waves: content.waves,
+            upgrades: content.upgrades,
+            named: content.effects,
+            wave_index: 0,
+            pending: false,
+            chose: false,
+            done: false,
+            events: Vec::new(),
+            log: Vec::new(),
+            effects,
+        };
+        battle.spawn_wave(0)?;
+        Ok(battle)
+    }
+
+    pub fn tick(&self) -> u32 { self.tick }
+
+    pub fn step_once(&mut self) -> Result<(), PlayError> {
+        self.step()
+    }
+
+    pub fn place_shot(&mut self, damage: i32) -> Result<(), PlayError> {
+        let target = self.nearest_living().ok_or_else(|| PlayError {
+            detail: "нет цели для снаряда".into(),
+            key: "-".into(),
+        })?;
+        self.world.spawn((Shot { damage, target },));
+        Ok(())
+    }
+
+    pub fn place_shot_to(&mut self, index: usize, damage: i32) -> Result<(), PlayError> {
+        let mut list: Vec<(String, i32, i32, Entity)> = self
+            .world
+            .query::<(&Tag, &Hp, &Pos)>()
+            .iter()
+            .filter(|(_, (_, hp, _))| hp.cur > 0)
+            .map(|(e, (tag, _, pos))| (tag.key.clone(), pos.y, pos.x, e))
+            .collect();
+        list.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+        let target = list.get(index).map(|t| t.3).ok_or_else(|| PlayError {
+            detail: "нет цели с таким номером".into(),
+            key: index.to_string(),
+        })?;
+        self.world.spawn((Shot { damage, target },));
+        Ok(())
+    }
+
+    pub fn orb_count(&self) -> usize {
+        self.world.query::<&Xp>().iter().count()
+    }
+
+    pub fn seen(&self) -> Vec<(String, i32, i32)> {
+        let mut out = Vec::new();
+        for (_e, (tag, hp, pos)) in self.world.query::<(&Tag, &Hp, &Pos)>().iter() {
+            if hp.cur > 0 {
+                out.push((tag.key.clone(), hp.cur, pos.x));
+            }
+        }
+        out
+    }
+
+    pub fn bonus(&self) -> i32 {
+        self.world.get::<&Bonus>(self.hero).map(|b| b.damage).unwrap_or(0)
+    }
+
+    pub fn living(&self) -> Vec<(String, i32, i32, i32, u32)> {
+        let mut out = Vec::new();
+        for (_e, (tag, hp, mv)) in self.world.query::<(&Tag, &Hp, &Move)>().iter() {
+            if hp.cur > 0 {
+                out.push((tag.key.clone(), hp.cur, mv.base, mv.mul_milli, mv.until));
+            }
+        }
+        out
+    }
+
+    pub fn run(&mut self, max_ticks: u32, mut pick: Option<&str>) -> Result<Status, PlayError> {
+        while self.tick < max_ticks {
+            if self.pending {
+                let key = pick.take().ok_or_else(|| PlayError {
+                    detail: "нужен выбор улучшения".into(),
+                    key: "-".into(),
+                })?;
+                self.choose(key)?;
+            }
+            if self.done {
+                return Ok(Status::Done);
+            }
+            self.step()?;
+            if self.done {
+                return Ok(Status::Done);
+            }
+        }
+        if self.pending {
+            return Ok(Status::NeedChoice);
+        }
+        Ok(Status::Timeout)
+    }
+
+    pub fn choose(&mut self, key: &str) -> Result<(), PlayError> {
+        if !self.pending {
+            return Err(PlayError { detail: "выбор сейчас не открыт".into(), key: key.into() });
+        }
+        let effects = self
+            .upgrades
+            .get(key)
+            .map(|u| u.effects.clone())
+            .ok_or_else(|| PlayError {
+                detail: "битая ссылка на улучшение".into(),
+                key: key.into(),
+            })?;
+        for ef in &effects {
+            self.apply(self.hero, ef, key)?;
+        }
+        let bonus = self.bonus();
+        self.log.push(format!("выбрано {key}, бонус урона {bonus}"));
+        self.events.push(Ev::Chosen { key: key.to_string(), bonus });
+        self.pending = false;
+        self.chose = true;
+        self.advance()?;
+        Ok(())
+    }
+
+    fn step(&mut self) -> Result<(), PlayError> {
+        self.tick += 1;
+        self.resolve_shots()?;
+        self.fire_intervals()?;
+        self.move_enemies();
+        self.reap()?;
+        self.collect_orbs()?;
+        self.check_clear()?;
+        Ok(())
+    }
+
+    fn resolve_shots(&mut self) -> Result<(), PlayError> {
+        let pending: Vec<(Entity, i32, Entity)> = self
+            .world
+            .query::<&Shot>()
+            .iter()
+            .map(|(e, s)| (e, s.damage, s.target))
+            .collect();
+        for (shot, damage, target) in pending {
+            if let Ok(mut hp) = self.world.get::<&mut Hp>(target) {
+                hp.cur -= damage;
+                let after = hp.cur;
+                drop(hp);
+                let name = self.name_of(target);
+                self.log.push(format!(
+                    "тик {}: снаряд попал в {name}, урон {damage}, hp {after}",
+                    self.tick
+                ));
+                self.events.push(Ev::Hit {
+                    spell: "снаряд".into(),
+                    target: name,
+                    damage,
+                    hp_after: after,
+                });
+            }
+            self.world.despawn(shot).ok();
+        }
+        Ok(())
+    }
+
+    fn fire_intervals(&mut self) -> Result<(), PlayError> {
+        let due: Vec<usize> = self
+            .spells
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| matches!(s.spell.trigger, Trigger::Interval { .. }) && self.tick >= s.next)
+            .map(|(i, _)| i)
+            .collect();
+        for idx in due {
+            let every = match self.spells[idx].spell.trigger {
+                Trigger::Interval { every } => every,
+                _ => continue,
+            };
+            self.spells[idx].next = self.tick + every;
+            let Some(target) = self.nearest_living() else { continue };
+            let effects = self.spells[idx].spell.effects.clone();
+            let key = self.spells[idx].spell.key.clone();
+            for ef in &effects {
+                self.apply(target, ef, &key)?;
+            }
+            self.emit_hit(target)?;
+            self.apply_on_hit(target)?;
+        }
+        Ok(())
+    }
+
+    fn emit_hit(&mut self, target: Entity) -> Result<(), PlayError> {
+        let listeners: Vec<(String, Vec<EffectSpec>)> = self
+            .spells
+            .iter()
+            .filter(|s| matches!(s.spell.trigger, Trigger::Hit))
+            .map(|s| (s.spell.key.clone(), s.spell.effects.clone()))
+            .collect();
+        for (key, effects) in listeners {
+            for ef in &effects {
+                self.apply(target, ef, &key)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_on_hit(&mut self, target: Entity) -> Result<(), PlayError> {
+        let hit = self
+            .world
+            .get::<&OnHit>(target)
+            .ok()
+            .map(|h| (h.key.clone(), h.spec.clone()));
+        if let Some((key, spec)) = hit {
+            self.apply(target, &spec, &key)?;
+        }
+        Ok(())
+    }
+
+    fn emit_pickup(&mut self) -> Result<(), PlayError> {
+        let Some(target) = self.nearest_living() else { return Ok(()) };
+        let listeners: Vec<(String, Vec<EffectSpec>)> = self
+            .spells
+            .iter()
+            .filter(|s| matches!(s.spell.trigger, Trigger::Pickup))
+            .map(|s| (s.spell.key.clone(), s.spell.effects.clone()))
+            .collect();
+        for (key, effects) in listeners {
+            for ef in &effects {
+                self.apply(target, ef, &key)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, target: Entity, ef: &EffectSpec, spell: &str) -> Result<(), PlayError> {
+        let kind = ef.kind.clone();
+        let f = *self.effects.get(kind.as_str()).ok_or_else(|| PlayError {
+            detail: format!("нет обработчика эффекта {kind}"),
+            key: spell.into(),
+        })?;
+        f(self, target, ef, spell);
+        Ok(())
+    }
+
+    fn reap(&mut self) -> Result<(), PlayError> {
+        let dead: Vec<(Entity, String, i32, i32)> = self
+            .world
+            .query::<(&Tag, &Hp, &Pos)>()
+            .iter()
+            .filter(|(_, (_, hp, _))| hp.cur <= 0)
+            .map(|(e, (tag, _, pos))| (e, tag.key.clone(), pos.x, pos.y))
+            .collect();
+        for (e, key, x, y) in dead {
+            self.world.spawn((Pos { x, y }, Xp { value: 1 }));
+            self.world.despawn(e).ok();
+            self.log.push(format!("тик {}: убит {key}", self.tick));
+            self.events.push(Ev::Kill { enemy: key });
+        }
+        Ok(())
+    }
+
+    fn move_enemies(&mut self) {
+        let tick = self.tick;
+        for (_e, (pos, mv)) in self.world.query_mut::<(&mut Pos, &Move)>() {
+            let step = if tick < mv.until {
+                mv.base * mv.mul_milli / 1000
+            } else {
+                mv.base
+            };
+            if pos.x > 0 {
+                pos.x = (pos.x - step).max(0);
+            }
+        }
+    }
+
+    fn collect_orbs(&mut self) -> Result<(), PlayError> {
+        let orbs: Vec<(Entity, i32)> = self
+            .world
+            .query::<(&Xp, &Pos)>()
+            .iter()
+            .filter(|(_, (_, pos))| pos.x.abs() <= PICKUP_RADIUS && pos.y.abs() <= PICKUP_RADIUS)
+            .map(|(e, (xp, _))| (e, xp.value))
+            .collect();
+        if orbs.is_empty() {
+            return Ok(());
+        }
+        let total: i32 = orbs.iter().map(|(_, v)| *v).sum();
+        for (e, _) in &orbs {
+            self.world.despawn(*e).ok();
+        }
+        self.log.push(format!("тик {}: подбор опыта {total}", self.tick));
+        self.events.push(Ev::Pickup { xp: total });
+        self.emit_pickup()?;
+        Ok(())
+    }
+
+    fn check_clear(&mut self) -> Result<(), PlayError> {
+        if self.pending || self.done {
+            return Ok(());
+        }
+        if self.living_count() > 0 || self.orb_count() > 0 {
+            return Ok(());
+        }
+        if self.wave_index + 1 >= self.waves.len() {
+            self.done = true;
+            self.log.push("бой окончен".into());
+            self.events.push(Ev::Done);
+            return Ok(());
+        }
+        if !self.chose {
+            self.pending = true;
+            let mut options: Vec<String> = self.upgrades.keys().cloned().collect();
+            options.sort();
+            self.log.push(format!("выбор: {}", options.join(", ")));
+            self.events.push(Ev::Choice { options });
+            return Ok(());
+        }
+        self.advance()
+    }
+
+    fn advance(&mut self) -> Result<(), PlayError> {
+        self.wave_index += 1;
+        self.spawn_wave(self.wave_index)
+    }
+
+    fn spawn_wave(&mut self, index: usize) -> Result<(), PlayError> {
+        let wave = self.waves.get(index).cloned().ok_or_else(|| PlayError {
+            detail: "нет волны".into(),
+            key: index.to_string(),
+        })?;
+        let mut n = 0i32;
+        let mut total = 0u32;
+        for spawn in &wave.spawns {
+            total += spawn.count;
+            if total > 128 {
+                return Err(PlayError {
+                    detail: "волна просит больше 128 живых, пул не растёт".into(),
+                    key: wave.key.clone(),
+                });
+            }
+            let def = self.enemies.get(&spawn.enemy).cloned().ok_or_else(|| PlayError {
+                detail: "битая ссылка на врага".into(),
+                key: spawn.enemy.clone(),
+            })?;
+            let on_hit = def.on_hit.as_ref().and_then(|k| {
+                self.named.get(k).cloned().map(|spec| OnHit { key: k.clone(), spec })
+            });
+            for _ in 0..spawn.count {
+                let pos = Pos { x: 80_000, y: n * 5_000 };
+                let hp = Hp { cur: def.hp };
+                let mv = Move { base: def.speed, mul_milli: 1000, until: 0 };
+                let tag = Tag { key: def.key.clone() };
+                if let Some(hit) = on_hit.clone() {
+                    self.world.spawn((pos, hp, mv, tag, hit));
+                } else {
+                    self.world.spawn((pos, hp, mv, tag));
+                }
+                self.log.push(format!("волна {}: спавн {}", wave.key, def.key));
+                self.events.push(Ev::Spawn {
+                    wave: wave.key.clone(),
+                    enemy: def.key.clone(),
+                });
+                n += 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn nearest_living(&self) -> Option<Entity> {
+        let mut best: Option<(Entity, i64)> = None;
+        for (e, (hp, pos)) in self.world.query::<(&Hp, &Pos)>().iter() {
+            if hp.cur <= 0 {
+                continue;
+            }
+            let d = (pos.x as i64) * (pos.x as i64) + (pos.y as i64) * (pos.y as i64);
+            if best.map(|(_, bd)| d < bd).unwrap_or(true) {
+                best = Some((e, d));
+            }
+        }
+        best.map(|(e, _)| e)
+    }
+
+    fn living_count(&self) -> usize {
+        self.world.query::<&Hp>().iter().filter(|(_, hp)| hp.cur > 0).count()
+    }
+
+    fn name_of(&self, e: Entity) -> String {
+        self.world
+            .get::<&Tag>(e)
+            .map(|t| t.key.clone())
+            .unwrap_or_else(|_| "герой".into())
+    }
+}
+
+fn effect_table() -> HashMap<&'static str, ApplyFn> {
+    let mut m = HashMap::new();
+    m.insert("damage", apply_damage as ApplyFn);
+    m.insert("slow", apply_slow as ApplyFn);
+    m.insert("add_damage", apply_add_damage as ApplyFn);
+    m
+}
+
+fn apply_damage(battle: &mut Battle, target: Entity, ef: &EffectSpec, spell: &str) {
+    let bonus = battle.bonus();
+    let amount = ef.amount + bonus;
+    let Ok(mut hp) = battle.world.get::<&mut Hp>(target) else { return };
+    hp.cur -= amount;
+    let after = hp.cur;
+    drop(hp);
+    let name = battle.name_of(target);
+    battle.log.push(format!(
+        "тик {}: {spell} попал в {name}, урон {amount}, hp {after}",
+        battle.tick
+    ));
+    battle.events.push(Ev::Hit {
+        spell: spell.to_string(),
+        target: name,
+        damage: amount,
+        hp_after: after,
+    });
+}
+
+fn apply_slow(battle: &mut Battle, target: Entity, ef: &EffectSpec, spell: &str) {
+    let until = battle.tick.saturating_add(ef.ticks as u32);
+    if let Ok(mut mv) = battle.world.get::<&mut Move>(target) {
+        mv.mul_milli = ef.factor_milli;
+        mv.until = until;
+    } else {
+        return;
+    }
+    let name = battle.name_of(target);
+    battle.log.push(format!(
+        "тик {}: {spell} замедлил {name} до {} на {} тиков",
+        battle.tick,
+        ef.factor_milli as f32 / 1000.0,
+        ef.ticks
+    ));
+    battle.events.push(Ev::Slow {
+        spell: spell.to_string(),
+        target: name,
+    });
+}
+
+fn apply_add_damage(battle: &mut Battle, target: Entity, ef: &EffectSpec, _spell: &str) {
+    let who = if target == battle.hero {
+        battle.hero
+    } else {
+        battle.hero
+    };
+    if let Ok(mut bonus) = battle.world.get::<&mut Bonus>(who) {
+        bonus.damage += ef.amount;
+    }
+}
