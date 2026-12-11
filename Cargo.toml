@@ -7,6 +7,10 @@ edition = "2021"
 name = "survivor"
 path = "src/main.rs"
 
+[lib]
+name = "survivor"
+crate-type = ["rlib", "cdylib"]
+
 [dependencies]
 hecs = "=0.10.5"
 png = "0.17"
