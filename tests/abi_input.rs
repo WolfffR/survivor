@@ -1,0 +1,169 @@
+// Контракт ввода через C-ABI: без него телефон показывает мёртвую картинку.
+// Проверяем не «функция вернула 0», а что состояние боя реально изменилось.
+
+use std::ffi::{CStr, CString};
+use std::fs;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let d = std::env::temp_dir().join(format!("surv-input-{name}-{n}"));
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn write_arena(dir: &std::path::Path, speed: i32) {
+    fs::write(
+        dir.join("c.json"),
+        format!(
+            r#"{{"mod":"core","hero":{{"hp":100,"speed":{speed}}},
+                "enemies":[{{"id":"slime","hp":1,"speed":0}}],
+                "upgrades":[{{"id":"sharp","effects":[{{"kind":"add_damage","amount":5}}]}},
+                            {{"id":"wide","effects":[{{"kind":"add_damage","amount":2}}]}}],
+                "waves":[{{"id":"w1","spawns":[{{"enemy":"core:slime","count":1}}]}},
+                         {{"id":"w2","spawns":[{{"enemy":"core:slime","count":1}}]}}]}}"#
+        ),
+    )
+    .unwrap();
+}
+
+/// Состояние: [tick, hp, x, y, alive, pending]
+fn state() -> [i32; 6] {
+    let mut out = [0i32; 6];
+    let code = survivor::ffi_state(&mut out);
+    assert_eq!(code, 0, "состояние читается");
+    out
+}
+
+#[test]
+fn moving_the_hero_through_the_abi_changes_its_position() {
+    let dir = scratch("move");
+    write_arena(&dir, 100);
+    survivor::ffi_reset();
+    let d = CString::new(dir.to_str().unwrap()).unwrap();
+    assert_eq!(survivor::ffi_open(&d), 0, "бой открылся");
+
+    let before = state();
+    assert_eq!(before[2], 0, "герой стартует в нуле по x");
+    assert_eq!(before[3], 0, "герой стартует в нуле по y");
+
+    // вправо
+    assert_eq!(survivor::ffi_set_move(1, 0), 0);
+    assert_eq!(survivor::ffi_tick_to(5), 0);
+    let after = state();
+    assert_eq!(after[2], 500, "пять тиков по 100 = 500 по x");
+    assert_eq!(after[3], 0, "по y не сдвинулся");
+
+    // стоп
+    assert_eq!(survivor::ffi_set_move(0, 0), 0);
+    assert_eq!(survivor::ffi_tick_to(9), 0);
+    assert_eq!(state()[2], 500, "после стопа не двигается");
+}
+
+#[test]
+fn diagonal_move_is_not_faster_than_axial() {
+    let dir_a = scratch("diag-a");
+    write_arena(&dir_a, 100);
+    survivor::ffi_reset();
+    let da = CString::new(dir_a.to_str().unwrap()).unwrap();
+    assert_eq!(survivor::ffi_open(&da), 0);
+    survivor::ffi_set_move(1, 1);
+    survivor::ffi_tick_to(1);
+    let diag = state();
+
+    let dir_b = scratch("diag-b");
+    write_arena(&dir_b, 100);
+    survivor::ffi_reset();
+    let db = CString::new(dir_b.to_str().unwrap()).unwrap();
+    assert_eq!(survivor::ffi_open(&db), 0);
+    survivor::ffi_set_move(1, 0);
+    survivor::ffi_tick_to(1);
+    let axial = state();
+
+    assert_eq!(axial[2], 100, "по оси ровно скорость");
+    // диагональ: 100 * 7071/10000 = 70
+    assert_eq!(diag[2], 70, "диагональ нормирована");
+    assert_eq!(diag[3], 70, "по обеим осям одинаково");
+}
+
+#[test]
+fn direction_outside_unit_range_is_refused() {
+    let dir = scratch("bad-dir");
+    write_arena(&dir, 100);
+    survivor::ffi_reset();
+    let d = CString::new(dir.to_str().unwrap()).unwrap();
+    assert_eq!(survivor::ffi_open(&d), 0);
+    assert_eq!(survivor::ffi_set_move(2, 0), 10, "2 недопустимо");
+    assert_eq!(survivor::ffi_set_move(0, -3), 10, "-3 недопустимо");
+    // после отказа движение не включилось
+    survivor::ffi_tick_to(3);
+    assert_eq!(state()[2], 0, "отказ не должен включать движение");
+}
+
+#[test]
+fn choice_options_appear_only_when_the_wave_is_cleared() {
+    let dir = scratch("choice");
+    write_arena(&dir, 0); // герой стоит, урон идёт заклинанием из контента? нет — бьём сами
+    survivor::ffi_reset();
+    let d = CString::new(dir.to_str().unwrap()).unwrap();
+    assert_eq!(survivor::ffi_open(&d), 0);
+
+    let mut buf = vec![0u8; 256];
+    let n = survivor::ffi_choice_options(&mut buf, ',');
+    assert_eq!(n, 0, "пока волна жива, выбора нет");
+
+    // убиваем врага и доводим до зачистки
+    assert_eq!(survivor::ffi_kill_all(), 0);
+    survivor::ffi_tick_to(2);
+
+    let n = survivor::ffi_choice_options(&mut buf, ',');
+    assert!(n > 0, "после зачистки выбор открылся");
+    let text = CStr::from_bytes_until_nul(&buf).unwrap().to_str().unwrap();
+    assert!(text.contains("sharp"), "в выборе есть sharp: {text}");
+    assert!(text.contains("wide"), "в выборе есть wide: {text}");
+    assert_eq!(state()[5], 1, "флаг pending поднят");
+}
+
+#[test]
+fn choosing_through_the_abi_raises_damage_bonus() {
+    let dir = scratch("pick");
+    write_arena(&dir, 0);
+    survivor::ffi_reset();
+    let d = CString::new(dir.to_str().unwrap()).unwrap();
+    assert_eq!(survivor::ffi_open(&d), 0);
+
+    survivor::ffi_kill_all();
+    survivor::ffi_tick_to(2);
+    assert_eq!(state()[5], 1, "выбор открыт");
+
+    let key = CString::new("core:sharp").unwrap();
+    assert_eq!(survivor::ffi_choose(&key), 0, "выбор принят");
+    assert_eq!(state()[5], 0, "после выбора флаг снят");
+    assert_eq!(survivor::ffi_bonus(), 5, "sharp дал +5 урона");
+}
+
+#[test]
+fn choosing_an_unknown_key_is_refused_without_side_effects() {
+    let dir = scratch("bad-pick");
+    write_arena(&dir, 0);
+    survivor::ffi_reset();
+    let d = CString::new(dir.to_str().unwrap()).unwrap();
+    assert_eq!(survivor::ffi_open(&d), 0);
+    survivor::ffi_kill_all();
+    survivor::ffi_tick_to(2);
+
+    let bad = CString::new("core:нет-такого").unwrap();
+    assert_eq!(survivor::ffi_choose(&bad), 11, "неизвестный ключ отвергнут");
+    assert_eq!(survivor::ffi_bonus(), 0, "бонус не изменился");
+    assert_eq!(state()[5], 1, "выбор остался открыт — можно выбрать снова");
+}
+
+#[test]
+fn input_without_an_open_battle_reports_its_own_code() {
+    survivor::ffi_reset();
+    assert_eq!(survivor::ffi_set_move(1, 0), 9, "нет боя — код 9");
+    let k = CString::new("core:sharp").unwrap();
+    assert_eq!(survivor::ffi_choose(&k), 9, "нет боя — код 9");
+    let mut out = [0i32; 6];
+    assert_eq!(survivor::ffi_state(&mut out), 9, "нет боя — код 9");
+}

@@ -93,6 +93,10 @@ pub struct Battle {
     hero_dir: (i32, i32),
     seed: u64,
     limits: crate::content::Limits,
+    /// Ключи, показанные в текущем предложении. Читает UI, не разыгрывает заново.
+    offered: Vec<String>,
+    /// Номер предложения: свой поток случайности на каждое.
+    choice_index: u64,
     tick: u32,
     spells: Vec<LiveSpell>,
     enemies: HashMap<String, EnemyDef>,
@@ -125,6 +129,8 @@ impl Battle {
             hero_dir: (0, 0),
             seed: content.seed,
             limits: content.limits,
+            offered: Vec::new(),
+            choice_index: 0,
             tick: 0,
             spells: content
                 .spells
@@ -220,6 +226,39 @@ impl Battle {
         self.hero_speed
     }
 
+    /// Сколько врагов сейчас живо. Только враги: у героя тоже есть Pos и Hp,
+    /// но нет Tag — без него зачистка волны не наступит никогда.
+    pub fn living_count(&self) -> usize {
+        self.world
+            .query::<(&Tag, &Hp)>()
+            .iter()
+            .filter(|(_, (_, hp))| hp.cur > 0)
+            .count()
+    }
+
+    /// Открыт ли сейчас выбор улучшения.
+    pub fn awaiting_choice(&self) -> bool {
+        self.pending
+    }
+
+    /// Ключи, из которых можно выбрать прямо сейчас. Пусто — выбора нет.
+    /// Это сохранённое предложение, а не новый розыгрыш: повторный вызов
+    /// возвращает те же ключи в том же порядке.
+    pub fn choice_options(&self) -> Vec<String> {
+        if !self.pending {
+            return Vec::new();
+        }
+        self.offered.clone()
+    }
+
+    /// Убить всех врагов (только для тестов и отладки, не игровая механика).
+    /// Единое событие не нужно: зачистку волны считает living_count, а не события.
+    pub fn kill_all_for_tests(&mut self) {
+        for (_e, hp) in self.world.query::<&mut Hp>().iter() {
+            hp.cur = 0;
+        }
+    }
+
     fn move_hero(&mut self) {
         let (dx, dy) = self.hero_dir;
         if dx == 0 && dy == 0 {
@@ -308,6 +347,14 @@ impl Battle {
         if !self.pending {
             return Err(PlayError { detail: "выбор сейчас не открыт".into(), key: key.into() });
         }
+        // Только из показанного предложения: ключ, которого игрок не видел,
+        // принять нельзя — иначе UI применит улучшение мимо меню.
+        if !self.offered.iter().any(|k| k == key) {
+            return Err(PlayError {
+                detail: "такого улучшения нет в предложении".into(),
+                key: key.into(),
+            });
+        }
         let effects = self
             .upgrades
             .get(key)
@@ -323,6 +370,7 @@ impl Battle {
         self.log.push(format!("выбрано {key}, бонус урона {bonus}"));
         self.events.push(Ev::Chosen { key: key.to_string(), bonus });
         self.pending = false;
+        self.offered.clear();
         self.chose = true;
         // По зачистке — сразу следующая волна; по времени волны идут своим чередом.
         if !self.uses_time_waves() {
@@ -588,11 +636,7 @@ impl Battle {
             return Ok(());
         }
         if !self.chose {
-            self.pending = true;
-            let mut options: Vec<String> = self.upgrades.keys().cloned().collect();
-            options.sort();
-            self.log.push(format!("выбор: {}", options.join(", ")));
-            self.events.push(Ev::Choice { options });
+            self.open_choice();
             return Ok(());
         }
         self.advance()
@@ -625,13 +669,38 @@ impl Battle {
             return Ok(());
         }
         if !self.chose && !self.upgrades.is_empty() {
-            self.pending = true;
-            let mut options: Vec<String> = self.upgrades.keys().cloned().collect();
-            options.sort();
-            self.log.push(format!("выбор: {}", options.join(", ")));
-            self.events.push(Ev::Choice { options });
+            self.open_choice();
         }
         Ok(())
+    }
+
+    /// Открыть предложение улучшений: N из пула, выбор по сиду забега.
+    ///
+    /// Пул сортируется по ключу — порядок обхода HashMap не должен влиять
+    /// на результат. Поток случайности свой, с меткой "choice" и номером
+    /// предложения: лишний бросок на спавн не сдвинет улучшения.
+    /// Выбранные ключи сохраняются в `offered`: повторный запрос из UI
+    /// читает то же предложение, а не разыгрывает новое.
+    fn open_choice(&mut self) {
+        let mut pool: Vec<String> = self.upgrades.keys().cloned().collect();
+        pool.sort();
+        if pool.is_empty() {
+            return;
+        }
+        let want = (self.limits.choice_count as usize).min(pool.len());
+        let mut rng = Rng::new(sub_seed(self.seed, "choice", self.choice_index as u64));
+        // Частичное перемешивание Фишера—Йетса: нужны только первые `want`.
+        for i in 0..want {
+            let j = i + (rng.next_u64() % (pool.len() - i) as u64) as usize;
+            pool.swap(i, j);
+        }
+        let options: Vec<String> = pool.into_iter().take(want).collect();
+
+        self.pending = true;
+        self.offered = options.clone();
+        self.choice_index += 1;
+        self.log.push(format!("выбор: {}", options.join(", ")));
+        self.events.push(Ev::Choice { options });
     }
 
     fn spawn_wave(&mut self, index: usize) -> Result<(), PlayError> {
@@ -709,14 +778,6 @@ impl Battle {
             }
         }
         best.map(|(e, _)| e)
-    }
-
-    fn living_count(&self) -> usize {
-        self.world
-            .query::<(&Tag, &Hp)>()
-            .iter()
-            .filter(|(_, (_, hp))| hp.cur > 0)
-            .count()
     }
 
     fn name_of(&self, e: Entity) -> String {

@@ -125,6 +125,148 @@ pub extern "C" fn survivor_reset() -> i32 {
     0
 }
 
+/// Направление движения героя: dx и dy равны -1, 0 или 1.
+/// Держится до следующего вызова — экран нажал, отпустил, зовёт с (0,0).
+/// 0 при успехе, 9 если бой не открыт, 10 если направление вне -1..1.
+#[no_mangle]
+pub extern "C" fn survivor_set_move(dx: i32, dy: i32) -> i32 {
+    let mut g = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    match g.as_mut() {
+        Some(b) => match b.set_move(dx, dy) {
+            Ok(()) => 0,
+            Err(_) => 10,
+        },
+        None => 9,
+    }
+}
+
+/// Выбрать улучшение по ключу. 0 при успехе, 9 нет боя, 11 выбор не открыт
+/// или ключа нет в контенте.
+#[no_mangle]
+pub extern "C" fn survivor_choose(key: *const std::os::raw::c_char) -> i32 {
+    let k = match unsafe { cstr(key) } {
+        Some(k) => k,
+        None => return 2,
+    };
+    let mut g = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    match g.as_mut() {
+        Some(b) => match b.choose(&k) {
+            Ok(()) => 0,
+            Err(_) => 11,
+        },
+        None => 9,
+    }
+}
+
+/// Состояние боя одним вызовом, чтобы Java не звала пять функций на кадр.
+/// out — массив минимум из 6 i32: tick, hero_hp, hero_x, hero_y, alive, pending.
+/// 0 при успехе, 9 если бой не открыт.
+#[no_mangle]
+pub extern "C" fn survivor_state(out: *mut i32, cap: u32) -> i32 {
+    if out.is_null() || cap < 6 {
+        return 2;
+    }
+    let g = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    let b = match g.as_ref() {
+        Some(b) => b,
+        None => return 9,
+    };
+    let (hx, hy) = b.hero_pos();
+    unsafe {
+        *out = b.tick() as i32;
+        *out.add(1) = b.hero_hp();
+        *out.add(2) = hx;
+        *out.add(3) = hy;
+        *out.add(4) = b.living_count() as i32;
+        *out.add(5) = if b.awaiting_choice() { 1 } else { 0 };
+    }
+    0
+}
+
+/// Ключи, из которых сейчас можно выбрать, через разделитель `sep`.
+/// Возвращает длину строки (без нуля). Пустая строка — выбор не открыт.
+#[no_mangle]
+pub extern "C" fn survivor_choice_options(
+    buf: *mut std::os::raw::c_char,
+    cap: u32,
+    sep: std::os::raw::c_char,
+) -> u32 {
+    if buf.is_null() || cap == 0 {
+        return 0;
+    }
+    let joined = match BATTLE.lock() {
+        Ok(g) => match g.as_ref() {
+            Some(b) => b.choice_options().join(&(sep as u8 as char).to_string()),
+            None => String::new(),
+        },
+        Err(_) => String::new(),
+    };
+    let bytes = joined.as_bytes();
+    let n = bytes.len().min(cap as usize - 1);
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, n);
+        *buf.add(n) = 0;
+    }
+    n as u32
+}
+
+/// Довести бой до абсолютного тика `tick` без отрисовки. Нужно приложению,
+/// когда кадры идут реже, чем тики, и тестам.
+/// 0 при успехе, 9 нет боя, 6 бой не смог шагнуть.
+#[no_mangle]
+pub extern "C" fn survivor_run_to(tick: u32) -> i32 {
+    let mut g = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    match g.as_mut() {
+        Some(b) => match b.run(tick, None) {
+            Ok(_) => 0,
+            Err(_) => 6,
+        },
+        None => 9,
+    }
+}
+
+/// Текущий бонус урона героя (сумма выбранных улучшений).
+/// -1 если бой не открыт.
+#[no_mangle]
+pub extern "C" fn survivor_bonus() -> i32 {
+    match BATTLE.lock() {
+        Ok(g) => match g.as_ref() {
+            Some(b) => b.bonus(),
+            None => -1,
+        },
+        Err(_) => -1,
+    }
+}
+
+/// Убить всех врагов (для тестов и отладки). Не игровая механика:
+/// в приложении не вызывается. 0 при успехе, 9 нет боя.
+#[no_mangle]
+pub extern "C" fn survivor_kill_all() -> i32 {
+    let mut g = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    match g.as_mut() {
+        Some(b) => {
+            b.kill_all_for_tests();
+            0
+        }
+        None => 9,
+    }
+}
+
 /// Сколько живых врагов в бою из каталога. -1 при ошибке загрузки.
 #[no_mangle]
 pub extern "C" fn survivor_enemy_count(content_dir: *const std::os::raw::c_char) -> i32 {

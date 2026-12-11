@@ -33,6 +33,47 @@ public final class Native {
     /** Сбросить бой: следующий кадр начнётся с загрузки контента. */
     public static native void reset();
 
+    /**
+     * Направление движения героя: dx и dy равны -1, 0 или 1.
+     * Держится до следующего вызова. При отпускании пальца и уходе в фон
+     * приложение обязано позвать setMove(0, 0), иначе герой не остановится.
+     *
+     * @return 0 успех; 9 бой не открыт; 10 направление вне -1..1
+     */
+    public static native int setMove(int dx, int dy);
+
+    /**
+     * Выбрать улучшение по ключу из текущего предложения.
+     * Ключ вне предложения отвергается — применить улучшение мимо меню нельзя.
+     *
+     * @return 0 успех; 9 нет боя; 11 выбор закрыт или ключа нет в предложении
+     */
+    public static native int choose(String key);
+
+    /**
+     * Состояние боя одним вызовом. out длиной минимум 6:
+     * [tick, heroHp, heroX, heroY, alive, pendingChoice].
+     *
+     * @return 0 успех; 9 нет боя
+     */
+    public static native int state(int[] out);
+
+    /**
+     * Ключи текущего предложения через разделитель. Пустая строка — выбора нет.
+     *
+     * @return длина строки без завершающего нуля
+     */
+    public static native int choiceOptions(byte[] buf, char sep);
+
+    /** Довести бой до абсолютного тика без отрисовки. */
+    public static native int runTo(int tick);
+
+    /** Текущий бонус урона героя. -1 если бой не открыт. */
+    public static native int bonus();
+
+    /** Убить всех врагов — только для отладки и тестов. */
+    public static native int killAll();
+
     /** Человекочитаемый смысл кода возврата из нативной части. */
     public static String describe(int code) {
         switch (code) {
@@ -44,6 +85,9 @@ public final class Native {
             case 6: return "battle run failed";
             case 7: return "png write failed";
             case 8: return "battle lock poisoned";
+            case 9: return "no battle open";
+            case 10: return "direction outside -1..1";
+            case 11: return "choice not open or key not offered";
             case -1: return "content load failed";
             default: return "unknown code " + code;
         }

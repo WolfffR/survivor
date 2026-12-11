@@ -181,3 +181,36 @@ fn reuse_with_other_size_reallocates_and_still_draws() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn reuse_clears_the_whole_frame_to_background() {
+    // После reuse в буфере не должно остаться ничего от прошлого кадра:
+    // все пиксели равны BG (в том числе в середине и в последней строке).
+    let (w, h) = (37u32, 29u32);
+    let mut frame = Frame::new(w, h);
+    frame.disc(18, 14, 8, ENEMY_COLOR);
+    frame.disc(2, 2, 3, [255, 0, 0]);
+
+    frame.reuse(w, h);
+
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            assert_eq!(frame.pixel(x, y), BG, "после reuse в ({x},{y}) остался старый цвет");
+        }
+    }
+}
+
+#[test]
+fn reuse_with_a_different_size_rebuilds_the_buffer() {
+    let mut frame = Frame::new(10, 10);
+    frame.disc(5, 5, 3, ENEMY_COLOR);
+    frame.reuse(20, 15);
+    assert_eq!(frame.width, 20);
+    assert_eq!(frame.height, 15);
+    assert_eq!(frame.pixels.len(), 20 * 15 * 3);
+    for y in 0..15i32 {
+        for x in 0..20i32 {
+            assert_eq!(frame.pixel(x, y), BG, "новый размер должен быть чистым фоном");
+        }
+    }
+}

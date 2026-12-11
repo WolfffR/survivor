@@ -131,3 +131,70 @@ fn slow_requires_factor_and_ticks() {
     let e = survivor::load_dir(&d).expect_err("slow без ticks обязан падать");
     assert!(format!("{e:?}").contains("ticks"), "{e:?}");
 }
+
+#[test]
+fn trigger_table_is_the_only_list_of_trigger_names() {
+    use survivor::content::{trigger_kinds, trigger_rule, TRIGGER_RULES};
+    let listed = trigger_kinds();
+    assert_eq!(
+        listed.len(),
+        TRIGGER_RULES.len(),
+        "имена триггеров обязаны выводиться из таблицы"
+    );
+    for r in TRIGGER_RULES {
+        assert_eq!(
+            trigger_rule(r.kind).map(|x| x.kind),
+            Some(r.kind),
+            "правило {} находится по имени",
+            r.kind
+        );
+    }
+    assert_eq!(trigger_rule("нет-такого"), None, "неизвестный триггер без правила");
+}
+
+#[test]
+fn every_listed_trigger_is_accepted_by_the_loader() {
+    use survivor::content::TRIGGER_RULES;
+    for r in TRIGGER_RULES {
+        let d = dir();
+        let trg = if r.needs_every {
+            format!(r#"{{"kind":"{}","every":2}}"#, r.kind)
+        } else {
+            format!(r#"{{"kind":"{}"}}"#, r.kind)
+        };
+        fs::write(
+            d.join("c.json"),
+            format!(
+                r#"{{"mod":"core","hero":{{"hp":100,"speed":0}},
+                    "enemies":[{{"id":"slime","hp":10,"speed":0}}],
+                    "spells":[{{"id":"s","trigger":{trg},
+                               "effects":[{{"kind":"damage","amount":1}}]}}],
+                    "waves":[{{"id":"w","spawns":[{{"enemy":"core:slime","count":1}}]}}]}}"#
+            ),
+        )
+        .unwrap();
+        survivor::load_dir(&d)
+            .unwrap_or_else(|e| panic!("триггер {} не принят: {e:?}", r.kind));
+    }
+}
+
+#[test]
+fn interval_trigger_without_every_is_rejected() {
+    use survivor::content::TRIGGER_RULES;
+    let r = TRIGGER_RULES.iter().find(|r| r.needs_every).unwrap();
+    let d = dir();
+    fs::write(
+        d.join("c.json"),
+        format!(
+            r#"{{"mod":"core","hero":{{"hp":100,"speed":0}},
+                "enemies":[{{"id":"slime","hp":10,"speed":0}}],
+                "spells":[{{"id":"s","trigger":{{"kind":"{}"}},
+                           "effects":[{{"kind":"damage","amount":1}}]}}],
+                "waves":[{{"id":"w","spawns":[{{"enemy":"core:slime","count":1}}]}}]}}"#,
+            r.kind
+        ),
+    )
+    .unwrap();
+    let e = survivor::load_dir(&d).expect_err("interval без every обязан падать");
+    assert!(format!("{e:?}").contains("every"), "{e:?}");
+}

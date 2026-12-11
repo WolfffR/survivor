@@ -36,3 +36,40 @@ pub fn ffi_version() -> u32 {
 pub fn ffi_reset() {
     ffi::survivor_reset();
 }
+
+pub fn ffi_open(dir: &std::ffi::CStr) -> i32 {
+    ffi::survivor_open(dir.as_ptr())
+}
+
+pub fn ffi_set_move(dx: i32, dy: i32) -> i32 {
+    ffi::survivor_set_move(dx, dy)
+}
+
+pub fn ffi_choose(key: &std::ffi::CStr) -> i32 {
+    ffi::survivor_choose(key.as_ptr())
+}
+
+pub fn ffi_state(out: &mut [i32; 6]) -> i32 {
+    ffi::survivor_state(out.as_mut_ptr(), out.len() as u32)
+}
+
+pub fn ffi_choice_options(buf: &mut [u8], sep: char) -> u32 {
+    ffi::survivor_choice_options(
+        buf.as_mut_ptr() as *mut std::os::raw::c_char,
+        buf.len() as u32,
+        sep as i32 as std::os::raw::c_char,
+    )
+}
+
+/// Довести бой до абсолютного тика (тестам нужен шаг).
+pub fn ffi_tick_to(tick: u32) -> i32 {
+    ffi::survivor_run_to(tick)
+}
+
+pub fn ffi_bonus() -> i32 {
+    ffi::survivor_bonus()
+}
+
+pub fn ffi_kill_all() -> i32 {
+    ffi::survivor_kill_all()
+}

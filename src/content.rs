@@ -5,8 +5,31 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 pub const EFFECT_KINDS: &[&str] = &["damage", "slow", "add_damage"];
-const TRIGGERS: &[&str] = &["interval", "hit", "pickup"];
 pub const DEFAULT_HERO_HP: i32 = 100;
+
+/// Правило триггера: имя из контента и что от него требуется при разборе.
+/// Единственное место, где перечислены допустимые триггеры.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TriggerRule {
+    pub kind: &'static str,
+    /// Требуется ли поле `every` (интервальный триггер).
+    pub needs_every: bool,
+}
+
+pub const TRIGGER_RULES: &[TriggerRule] = &[
+    TriggerRule { kind: "interval", needs_every: true },
+    TriggerRule { kind: "hit", needs_every: false },
+    TriggerRule { kind: "pickup", needs_every: false },
+];
+
+/// Допустимые имена триггеров — выводятся из таблицы, не пишутся отдельно.
+pub fn trigger_kinds() -> Vec<&'static str> {
+    TRIGGER_RULES.iter().map(|r| r.kind).collect()
+}
+
+pub fn trigger_rule(kind: &str) -> Option<&'static TriggerRule> {
+    TRIGGER_RULES.iter().find(|r| r.kind == kind)
+}
 
 /// Что требуется от эффекта данного вида. Единственное место, где это записано:
 /// разбор, проверка и сообщение об ошибке берут правила отсюда.
@@ -144,6 +167,9 @@ pub struct Limits {
     pub max_spawn: u32,
     /// Сколько подсевов-потоков допустимо (защита от вырождения).
     pub max_effects_per_spell: u32,
+    /// Сколько улучшений показывать в одном предложении. Это правило игры,
+    /// а не размер меню: пул может быть любого размера.
+    pub choice_count: u32,
 }
 
 impl Default for Limits {
@@ -154,6 +180,7 @@ impl Default for Limits {
             max_alive: 128,
             max_spawn: 64,
             max_effects_per_spell: 32,
+            choice_count: 3,
         }
     }
 }
@@ -244,6 +271,7 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
             lim!("max_alive", max_alive, u32, 1);
             lim!("max_spawn", max_spawn, u32, 1);
             lim!("max_effects_per_spell", max_effects_per_spell, u32, 1);
+            lim!("choice_count", choice_count, u32, 1);
         }
         if let Some(h) = root.get("hero") {
             let hp = h.get("hp").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
@@ -416,20 +444,23 @@ fn parse_trigger(item: &Value, file: &str, key: &str) -> Result<Trigger, LoadErr
         .get("kind")
         .and_then(|v| v.as_str())
         .ok_or_else(|| err(file, key, "trigger без kind"))?;
-    if !TRIGGERS.contains(&kind) {
-        return Err(err(file, key, format!("неизвестный trigger {kind}")));
-    }
-    match kind {
-        "interval" => {
+    // Имя и правило разбора — из одной таблицы: добавить триггер значит
+    // добавить одну строку в TRIGGER_RULES, а не править два списка.
+    let rule = trigger_rule(kind)
+        .ok_or_else(|| err(file, key, format!("неизвестный trigger {kind}")))?;
+    match rule.needs_every {
+        true => {
             let every = t.get("every").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
             if every == 0 {
                 return Err(err(file, key, "interval требует every > 0"));
             }
             Ok(Trigger::Interval { every })
         }
-        "hit" => Ok(Trigger::Hit),
-        "pickup" => Ok(Trigger::Pickup),
-        _ => unreachable!(),
+        false => match rule.kind {
+            "hit" => Ok(Trigger::Hit),
+            "pickup" => Ok(Trigger::Pickup),
+            _ => unreachable!("правило без every обязано быть hit или pickup"),
+        },
     }
 }
 
