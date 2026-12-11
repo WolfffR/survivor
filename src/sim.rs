@@ -267,7 +267,7 @@ impl Battle {
         let after = hero.cur;
         drop(hero);
         self.log.push(format!(
-            "тик {}: герой коснулся {} , урон {total}, hp {after}",
+            "тик {}: герой коснулся {}, урон {total}, hp {after}",
             self.tick,
             names.join(", ")
         ));
