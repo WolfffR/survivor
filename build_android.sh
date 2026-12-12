@@ -29,12 +29,22 @@ if ! file "$SO" | grep -q 'ARM aarch64'; then
 fi
 
 # Экспорт C-ABI: без него .so бесполезна для приложения.
+#
+# Список символов снимается ОДИН раз в файл, а не проверяется через
+# `llvm-readelf | grep -q`: grep -q выходит на первом совпадении и закрывает
+# трубу, readelf получает SIGPIPE, и `pipefail` валит весь конвейер — проверка
+# падала на живой библиотеке с «не экспортируется survivor_enemy_count».
+# Чем больше .so, тем вероятнее: дефект проверки, а не сборки.
+DYN=$(mktemp)
+"$TOOLCHAIN/llvm-readelf" --dyn-syms "$SO" > "$DYN"
 for sym in survivor_version survivor_render_frame survivor_enemy_count; do
-    if ! "$TOOLCHAIN/llvm-readelf" --dyn-syms "$SO" | grep -q "$sym"; then
+    if ! grep -q "\b$sym\$" "$DYN"; then
+        rm -f "$DYN"
         echo "не экспортируется $sym" >&2
         exit 5
     fi
 done
+rm -f "$DYN"
 
 # Проверка совместимости с minSdk: каждый undefined-символ обязан быть
 # в stub-библиотеках этой API. Иначе краш на устройстве при загрузке .so —
