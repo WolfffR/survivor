@@ -19,6 +19,14 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
 cd "$PROJ"
 cargo build --release --target "$TARGET" --lib
 
+# x86_64 нужна эмулятору и проверке JNI-символов на хосте. Раньше она
+# собиралась отдельно и отставала от arm64: тест по символам проверял
+# УСТАРЕВШУЮ библиотеку и падал на новых методах.
+TARGET_X64=x86_64-linux-android
+export CC_x86_64_linux_android="$TOOLCHAIN/x86_64-linux-android${API}-clang"
+export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android"
+cargo build --release --target "$TARGET_X64" --lib
+
 SO="target/$TARGET/release/libsurvivor.so"
 [ -f "$SO" ] || { echo "сборка не дала $SO" >&2; exit 3; }
 

@@ -130,6 +130,16 @@ public final class Native {
      * @param count число пикселей (ширина * высота)
      * @return 0 ок; 2 массив мал или адрес нулевой
      */
+    /**
+     * Нарисовать кадр и получить ARGB одним вызовом.
+     *
+     * Прежняя пара draw + framePtr + rgbToArgb читала память по указателю
+     * ПОСЛЕ снятия блокировки в Rust: смена размера окна пересоздавала
+     * буфер, и читался освобождённый адрес. Отсюда мусор на экране, падения
+     * в libc и зависания «через раз».
+     */
+    public static native int drawArgb(int[] out, int tick, int width, int height);
+
     public static native int rgbToArgb(long ptr, int[] out, int count);
 
     /**

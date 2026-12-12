@@ -88,7 +88,25 @@ javac -source 8 -target 8 -encoding UTF-8 \
 cp "$BUILD/apk/base.apk" "$BUILD/apk/unsigned.apk"
 (cd "$BUILD/dex" && zip -q "$BUILD/apk/unsigned.apk" classes.dex)
 
+# 3.5 Пересобрать нативную часть, если она устарела.
+# Раньше здесь бралась готовая .so из target/ и НЕ пересобиралась: правки
+# Rust молча не попадали в APK, а выглядело это как «код изменён, поведение
+# прежнее». Проверяем свежесть по любому .rs и пересобираем при отставании.
 SO="$PROJ/target/aarch64-linux-android/release/libsurvivor.so"
+NEEDS_REBUILD=0
+if [ ! -f "$SO" ]; then
+    NEEDS_REBUILD=1
+elif [ -n "$(find "$PROJ/src" "$PROJ/Cargo.toml" -newer "$SO" 2>/dev/null | head -1)" ]; then
+    NEEDS_REBUILD=1
+fi
+if [ "$NEEDS_REBUILD" = "1" ]; then
+    echo "пересобираю libsurvivor.so (исходники новее)"
+    "$PROJ/build_android.sh" >/tmp/survivor-ndk.log 2>&1 || {
+        echo "build_android.sh упал, см. /tmp/survivor-ndk.log" >&2
+        tail -20 /tmp/survivor-ndk.log >&2
+        exit 7
+    }
+fi
 [ -f "$SO" ] || { echo "нет libsurvivor.so, сначала build_android.sh" >&2; exit 7; }
 mkdir -p "$BUILD/lib/arm64-v8a"
 cp "$SO" "$BUILD/lib/arm64-v8a/libsurvivor.so"

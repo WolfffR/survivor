@@ -516,6 +516,70 @@ pub extern "C" fn survivor_render_rgb(
     0
 }
 
+/// Нарисовать кадр и СРАЗУ отдать его как ARGB — под одной блокировкой.
+///
+/// Почему не через `frame_ptr` + `rgb_to_argb`, как было раньше:
+/// `frame_ptr` отдаёт адрес внутреннего Vec, но блокировку СНИМАЕТ. Между
+/// возвратом указателя и чтением памяти `FRAME` может быть пересоздан
+/// (смена размера окна, `reset`, следующий `draw`), и Java читает уже
+/// освобождённый буфер. Это use-after-free на границе C-ABI: на устройстве
+/// он выглядит как мусор на экране, падение в libc или зависание —
+/// «через раз», потому что зависит от момента смены размера.
+///
+/// Здесь рисование и чтение пикселей идут под ОДНИМ guard-ом, копия
+/// забирается в массив Java до его снятия. Указатель наружу не отдаётся.
+#[no_mangle]
+pub extern "C" fn survivor_draw_argb(
+    out: *mut i32,
+    cap: u32,
+    tick: u32,
+    width: u32,
+    height: u32,
+) -> i32 {
+    if out.is_null() {
+        return 2;
+    }
+    let need_px = (width as usize).saturating_mul(height as usize);
+    if (cap as usize) < need_px {
+        return 12;
+    }
+    let mut g = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    let battle = match g.as_mut() {
+        Some(b) => b,
+        None => return 13,
+    };
+    if battle.run(tick, None).is_err() {
+        return 6;
+    }
+    let (hx, hy) = battle.hero_pos();
+    let cam = Camera::new(hx, hy, battle.camera_zoom());
+
+    let mut fg = match FRAME.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    let frame = fg.get_or_insert_with(|| Frame::new(width, height));
+    frame.draw_into(battle, width, height, cam, None);
+    if frame.pixels.len() < need_px * 3 {
+        return 15;
+    }
+
+    // RGB8 -> ARGB_8888 прямо в массив Java, пока guard ещё наш.
+    unsafe {
+        let src = frame.pixels.as_ptr();
+        for i in 0..need_px {
+            let r = *src.add(i * 3) as u32;
+            let g8 = *src.add(i * 3 + 1) as u32;
+            let b = *src.add(i * 3 + 2) as u32;
+            *out.add(i) = (0xFF00_0000u32 | (r << 16) | (g8 << 8) | b) as i32;
+        }
+    }
+    0
+}
+
 /// Указатель на внутренний буфер последнего кадра — без копирования.
 /// Валиден до следующего вызова, который меняет кадр (render_rgb,
 /// render_frame, reset). Длину отдаёт через out_len, если он не нулевой.

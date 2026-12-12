@@ -279,15 +279,13 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         int w = t.width;
         int h = t.height;
         if (w <= 0 || h <= 0) return;
-        if (Native.draw(targetTick, w, h) != 0) {
+        // Один вызов: рисует и отдаёт ARGB под одной блокировкой в Rust.
+        // Раньше было draw -> framePtr -> rgbToArgb, и указатель читался
+        // после снятия блокировки: смена размера пересоздавала буфер, и мы
+        // читали освобождённую память.
+        if (Native.drawArgb(t.pixels, targetTick, w, h) != 0) {
             return;
         }
-        int[] len = new int[1];
-        long ptr = Native.framePtr(len);
-        if (ptr == 0 || len[0] != t.rgbBytes()) {
-            return;
-        }
-        rgbaFromRgb(ptr, t.pixels, w * h);
         t.bitmap.setPixels(t.pixels, 0, w, 0, 0, w, h);
         SurfaceHolder hh = holder;
         if (hh == null || !hh.getSurface().isValid()) {

@@ -324,3 +324,64 @@ fn the_frame_target_keeps_size_and_buffer_together() {
         );
     }
 }
+
+#[test]
+fn the_frame_is_converted_while_the_buffer_is_still_locked() {
+    // БЫЛО: draw() снимал блокировку -> framePtr() возвращал адрес внутреннего
+    // Vec и тоже снимал блокировку -> rgbToArgb() читал по этому адресу.
+    // Между возвратом указателя и чтением FRAME может быть пересоздан
+    // (смена размера, reset, следующий draw), и Java читает освобождённую
+    // память. На устройстве это мусор на экране, падение в libc или
+    // зависание — «через раз».
+    let src = read("src/ffi.rs");
+    let i = src.find("fn survivor_draw_argb")
+        .expect("нет survivor_draw_argb — пара framePtr+rgbToArgb вернулась");
+    let rest = &src[i..];
+    let end = rest.find("\n}\n").unwrap_or(rest.len());
+    let body = &rest[..end];
+
+    // Блокировка FRAME обязана быть ВНУТРИ этой функции, и указатель наружу
+    // не отдаётся: копия пишется в массив вызывающего под тем же guard-ом.
+    assert!(
+        body.contains("FRAME.lock()"),
+        "survivor_draw_argb не берёт FRAME под блокировку — гонка с пересозданием буфера"
+    );
+    assert!(
+        body.contains("out.add(i)") || body.contains("copy_nonoverlapping"),
+        "survivor_draw_argb не пишет пиксели в out"
+    );
+    assert!(
+        !body.contains("as_ptr()\n    }\n") && body.contains("for i in 0..need_px"),
+        "survivor_draw_argb обязан конвертировать пиксели под блокировкой, а не отдавать указатель"
+    );
+
+    // Java обязана звать ОДИН метод, а не цепочку draw -> framePtr -> rgbToArgb.
+    let jv = read("android/app/src/main/java/com/wolf/survivor/GameView.java");
+    assert!(
+        jv.contains("Native.drawArgb("),
+        "GameView не использует drawArgb"
+    );
+    let frame_call = jv.lines()
+        .filter(|l| !l.trim().starts_with("//"))
+        .any(|l| l.contains("Native.framePtr("));
+    assert!(
+        !frame_call,
+        "GameView снова зовёт framePtr: указатель читается после снятия блокировки"
+    );
+}
+
+#[test]
+fn the_build_repacks_a_fresh_library() {
+    // build_apk.sh брал готовую .so из target/ и НЕ пересобирал: правки Rust
+    // молча не попадали в APK, а выглядело это как «код изменён, поведение
+    // прежнее». Проверка свежести обязана быть, иначе повторится.
+    let src = read("build_apk.sh");
+    assert!(
+        src.contains("NEEDS_REBUILD") && src.contains("newer"),
+        "build_apk.sh не проверяет свежесть .so относительно исходников"
+    );
+    assert!(
+        src.contains("build_android.sh"),
+        "build_apk.sh не пересобирает Rust при устаревшей .so"
+    );
+}

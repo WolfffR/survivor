@@ -1,7 +1,7 @@
 pub mod clock;
 pub mod content;
 pub mod save;
-mod ffi;
+pub mod ffi;
 /// JNI-мост для Android. Компилируется и на хосте: символы нужны
 /// для проверки в живой JVM, а не только для сборки под arm64.
 mod jni;

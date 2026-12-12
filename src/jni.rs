@@ -282,6 +282,47 @@ pub extern "system" fn Java_com_wolf_survivor_Native_reason(
 /// перевод делается здесь — заодно без промежуточного byte[].
 ///
 /// Возврат: 0 ок; 2 массив мал или нулевой указатель.
+/// Рисует кадр и отдаёт ARGB — рисование и копирование под одной
+/// блокировкой в Rust. Заменяет пару framePtr+rgbToArgb, где указатель
+/// читался после снятия блокировки (use-after-free при смене размера).
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_drawArgb(
+    env: *mut JNIEnv,
+    _class: jclass,
+    out: jintArray,
+    tick: jint,
+    width: jint,
+    height: jint,
+) -> jint {
+    unsafe {
+        if env.is_null() || out.is_null() || width <= 0 || height <= 0 {
+            return 2;
+        }
+        let count = (width as i64) * (height as i64);
+        if count <= 0 || count > i32::MAX as i64 {
+            return 2;
+        }
+        if ((**env).v1_1.GetArrayLength)(env, out) < count as jint {
+            return 2;
+        }
+        let mut is_copy: jboolean = JNI_FALSE;
+        let dst = ((**env).v1_1.GetIntArrayElements)(env, out, &mut is_copy);
+        if dst.is_null() {
+            return 2;
+        }
+        let code = crate::ffi::survivor_draw_argb(
+            dst as *mut i32,
+            count as u32,
+            tick as u32,
+            width as u32,
+            height as u32,
+        );
+        // 0 на запись, чтобы JVM скопировала значения обратно в массив.
+        ((**env).v1_1.ReleaseIntArrayElements)(env, out, dst, 0);
+        code as jint
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_wolf_survivor_Native_rgbToArgb(
     env: *mut JNIEnv,
