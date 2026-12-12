@@ -22,6 +22,8 @@ cp "$PROJ/tools/jni-host/HostCheck.java" "$WORK/src/"
 
 cat > "$WORK/content/c.json" <<JSON
 {"mod":"core","hero":{"hp":100,"speed":100},
+ "classes":[{"id":"tank","hp":240,"speed":80},{"id":"glass","hp":55,"speed":120}],
+ "class":"core:tank",
  "enemies":[{"id":"slime","hp":30,"speed":0}],
  "upgrades":[{"id":"sharp","effects":[{"kind":"add_damage","amount":5}]},
              {"id":"wide","effects":[{"kind":"add_damage","amount":1}]}],

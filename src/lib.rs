@@ -179,3 +179,37 @@ pub fn ffi_save(path: &std::ffi::CStr, content: &std::ffi::CStr) -> i32 {
 pub fn ffi_load(path: &std::ffi::CStr, content: &std::ffi::CStr) -> i32 {
     ffi::survivor_load(path.as_ptr(), content.as_ptr())
 }
+
+/// Ключи классов контента через C-ABI. `None` — контент не читается.
+pub fn ffi_class_options(dir: &std::ffi::CStr, sep: char) -> Option<String> {
+    let need = ffi::survivor_class_options(dir.as_ptr(), std::ptr::null_mut(), 0, sep as u8 as std::os::raw::c_char);
+    if need == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; need as usize + 1];
+    let n = ffi::survivor_class_options(
+        dir.as_ptr(),
+        buf.as_mut_ptr() as *mut std::os::raw::c_char,
+        buf.len() as u32,
+        sep as u8 as std::os::raw::c_char,
+    );
+    buf.truncate(n as usize);
+    String::from_utf8(buf).ok()
+}
+
+/// Открыть бой выбранным классом через C-ABI.
+pub fn ffi_open_with_class(dir: &std::ffi::CStr, class: &std::ffi::CStr) -> i32 {
+    ffi::survivor_open_with_class(dir.as_ptr(), class.as_ptr())
+}
+
+/// Класс текущего боя через C-ABI. `None` — боя нет или забег без класса.
+pub fn ffi_current_class() -> Option<String> {
+    let need = ffi::survivor_class(std::ptr::null_mut(), 0);
+    if need == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; need as usize + 1];
+    let n = ffi::survivor_class(buf.as_mut_ptr() as *mut std::os::raw::c_char, buf.len() as u32);
+    buf.truncate(n as usize);
+    String::from_utf8(buf).ok()
+}

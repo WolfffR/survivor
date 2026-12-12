@@ -761,3 +761,120 @@ pub extern "C" fn survivor_clock(out: *mut i32, cap: u32) -> i32 {
         None => 19,
     }
 }
+
+/// Ключи классов, объявленных в контенте, через разделитель `sep`.
+///
+/// Это меню выбора, и оно выводится из данных: список берётся из
+/// `Content.classes`, а не пишется в приложении вторым литералом. Порядок
+/// по алфавиту ключей — одинаковый при каждом запуске.
+///
+/// Возвращает длину строки (без нуля) или 0, если контент не прочитался.
+/// Буфер мал — строка обрезается, поэтому UI, которому нужен полный список,
+/// сначала спрашивает длину с пустым буфером.
+#[no_mangle]
+pub extern "C" fn survivor_class_options(
+    content_dir: *const std::os::raw::c_char,
+    buf: *mut std::os::raw::c_char,
+    cap: u32,
+    sep: std::os::raw::c_char,
+) -> u32 {
+    let dir = match unsafe { cstr(content_dir) } {
+        Some(d) => d,
+        None => return 0,
+    };
+    let joined = match load_dir(Path::new(&dir)) {
+        Ok(c) => c
+            .classes
+            .iter()
+            .map(|k| k.key.clone())
+            .collect::<Vec<_>>()
+            .join(&(sep as u8 as char).to_string()),
+        Err(_) => return 0,
+    };
+    if buf.is_null() || cap == 0 {
+        return joined.chars().count() as u32;
+    }
+    let bytes = joined.as_bytes();
+    let n = bytes.len().min(cap as usize - 1);
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, n);
+        *buf.add(n) = 0;
+    }
+    n as u32
+}
+
+/// Открыть бой выбранным классом. Пустой ключ — класс из контента, как был.
+///
+/// Класс выбирается ДО первого тика: статы героя, его набор заклинаний и
+/// пассивки считаются при сборке боя. Ключ, которого нет в контенте, —
+/// отказ с кодом 5 (бой не собрался), а не молчаливая игра прежним классом:
+/// игрок только что ткнул в этот класс в меню.
+///
+/// 0 успех; 2 пустой путь; 4 контент не читается; 5 класса нет в контенте
+/// (или бой не собрался); 8 замок отравлен.
+#[no_mangle]
+pub extern "C" fn survivor_open_with_class(
+    content_dir: *const std::os::raw::c_char,
+    class_key: *const std::os::raw::c_char,
+) -> i32 {
+    let dir = match unsafe { cstr(content_dir) } {
+        Some(d) => d,
+        None => return 2,
+    };
+    let pick = match unsafe { cstr(class_key) } {
+        Some(k) => k,
+        None => return 2,
+    };
+    let content = match load_dir(Path::new(&dir)) {
+        Ok(c) => c,
+        Err(_) => return 4,
+    };
+    let content = if pick.is_empty() {
+        content
+    } else {
+        match content.with_class(&pick) {
+            Ok(c) => c,
+            Err(_) => return 5,
+        }
+    };
+    let battle = match Battle::new(content) {
+        Ok(b) => b,
+        Err(_) => return 5,
+    };
+    let rate = battle.tick_hz();
+    match BATTLE.lock() {
+        Ok(mut g) => *g = Some(battle),
+        Err(_) => return 8,
+    }
+    if let Ok(mut c) = CLOCK.lock() {
+        *c = Some(SimClock::new(rate));
+    }
+    0
+}
+
+/// Класс текущего боя (`mod:id`) в буфер. Возвращает длину строки; 0 —
+/// боя нет или забег без класса. Нужно приложению, чтобы показать, кем
+/// играет забег, и чтобы тест сверил выбор с боем.
+#[no_mangle]
+pub extern "C" fn survivor_class(
+    buf: *mut std::os::raw::c_char,
+    cap: u32,
+) -> u32 {
+    let key = match BATTLE.lock() {
+        Ok(g) => g
+            .as_ref()
+            .and_then(|b| b.class_key().map(|k| k.to_string()))
+            .unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    if buf.is_null() || cap == 0 {
+        return key.len() as u32;
+    }
+    let bytes = key.as_bytes();
+    let n = bytes.len().min(cap as usize - 1);
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, n);
+        *buf.add(n) = 0;
+    }
+    n as u32
+}

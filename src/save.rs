@@ -18,7 +18,7 @@ use crate::content::{Content, ModRef};
 use crate::sim::Battle;
 
 /// Версия формата сейва. Растёт, когда меняется смысл полей.
-pub const SAVE_SCHEMA: u32 = 3;
+pub const SAVE_SCHEMA: u32 = 4;
 
 #[derive(Debug)]
 pub struct SaveError {
@@ -72,6 +72,13 @@ pub struct Save {
     /// Награды ступеней лежат в `bonus` числом и второй раз не выдаются.
     pub xp: i64,
     pub level: u32,
+    /// Класс, которым играется забег (`mod:id`). Схемы 1–3 его не знали,
+    /// и `None` — правда о тех забегах: класса в них не выбирали вовсе.
+    ///
+    /// Без этого поля загрузка собирала бой классом из КОНТЕНТА, то есть
+    /// забег «стеклянного» героя продолжался бы «странником» с чужими
+    /// статами и чужим набором заклинаний.
+    pub class: Option<String>,
 }
 
 impl Save {
@@ -94,6 +101,7 @@ impl Save {
             spells: b.spell_schedule(),
             xp: b.xp(),
             level: b.level(),
+            class: b.class_key().map(|k| k.to_string()),
         }
     }
 
@@ -130,6 +138,7 @@ impl Save {
             },
             "spells": spells,
             "progress": { "xp": self.xp, "level": self.level },
+            "class": self.class,
         })
         .to_string()
     }
@@ -242,6 +251,13 @@ impl Save {
             .and_then(|p| p.get("level"))
             .and_then(|v| v.as_u64())
             .unwrap_or(0) as u32;
+        // Поле схемы 4. Не строка в JSON — отказ: молча играть другим классом
+        // значит отдать игроку чужие статы без единого признака подмены.
+        let class = match obj.get("class") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(k)) => Some(k.clone()),
+            Some(_) => return Err(e("class", "класс в сейве — строка mod:id")),
+        };
         Ok(Self {
             schema,
             mods,
@@ -258,6 +274,7 @@ impl Save {
             spells,
             xp,
             level,
+            class,
         })
     }
 

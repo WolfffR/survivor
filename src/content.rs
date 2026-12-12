@@ -233,6 +233,10 @@ pub struct Content {
     pub waves: Vec<Wave>,
     pub upgrades: HashMap<String, Upgrade>,
     pub effects: HashMap<String, EffectSpec>,
+    /// Статы героя БЕЗ класса: из блока `hero` или дефолт движка.
+    /// Класс их переопределяет при сборке боя (`stats_for`), а не при
+    /// загрузке: игрок выбирает класс ПОСЛЕ загрузки контента, и статы
+    /// обязаны пересчитываться от базы, а не наслаиваться друг на друга.
     pub hero_hp: i32,
     pub hero_speed: i32,
     /// Сид боя. Один и тот же сид даёт один и тот же бой.
@@ -245,8 +249,16 @@ pub struct Content {
     /// Нужен сейву: он хранит ключи и версии модов, а не индексы, иначе
     /// порядок загрузки меняет смысл сейва.
     pub mods: Vec<ModRef>,
+    /// Все объявленные классы, по алфавиту ключей. Это меню выбора: список
+    /// выводится из контента, а не пишется вторым литералом.
+    ///
+    /// Заклинания здесь НЕ сужены набором класса: игрок выбирает класс после
+    /// загрузки, и сужение по одному классу отрезало бы заклинания другого.
+    /// Набор применяется при сборке боя (`Battle::build`).
+    pub classes: Vec<ClassDef>,
     /// Выбранный класс забега. None — старое поведение: статы из `hero`,
-    /// активны все заклинания контента.
+    /// активны все заклинания контента. Игрок может заменить его до старта
+    /// (`with_class`).
     pub class: Option<ClassDef>,
     /// Таблица уровней: порог опыта -> эффекты. Пусто — уровней нет.
     /// Порядок — по возрастанию порога, проверяется загрузчиком.
@@ -808,24 +820,11 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
             Some(def)
         }
     };
-    // Стартовый набор класса сужает список заклинаний боя. Класс без списка
-    // (или его отсутствие) оставляет прежнее поведение — все заклинания контента.
-    if let Some(c) = &class {
-        if !c.spells.is_empty() {
-            spells.retain(|s| c.spells.iter().any(|k| k == &s.key));
-        }
-    }
-    // Статы класса главнее блока hero: hero — общий дефолт мира, класс — забег.
-    let hero_hp = class
-        .as_ref()
-        .and_then(|c| c.hp)
-        .or(hero.as_ref().map(|(hp, _, _)| *hp))
-        .unwrap_or(DEFAULT_HERO_HP);
-    let hero_speed = class
-        .as_ref()
-        .and_then(|c| c.speed)
-        .or(hero.as_ref().map(|(_, speed, _)| *speed))
-        .unwrap_or(0);
+    // `hero` — дефолт мира, класс — забег. Здесь только база: класс
+    // накладывается в `stats_for`, потому что игрок выбирает его уже после
+    // загрузки, и второй выбор обязан считаться от базы, а не от первого.
+    let hero_hp = hero.as_ref().map(|(hp, _, _)| *hp).unwrap_or(DEFAULT_HERO_HP);
+    let hero_speed = hero.as_ref().map(|(_, speed, _)| *speed).unwrap_or(0);
 
     Ok(Content {
         spells,
@@ -846,9 +845,42 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
             list.sort_by(|a, b| a.id.cmp(&b.id));
             list
         },
+        classes: {
+            let mut list: Vec<ClassDef> = classes.into_iter().map(|(_, (d, _))| d).collect();
+            // По ключу, а не в порядке обхода `HashMap`: меню выбора обязано
+            // выглядеть одинаково при каждом запуске.
+            list.sort_by(|a, b| a.key.cmp(&b.key));
+            list
+        },
         class,
         levels,
     })
+}
+
+impl Content {
+    /// Статы героя для класса: класс главнее базы, но только теми полями,
+    /// которые объявил. `None` — забег без класса, чистая база.
+    pub fn stats_for(&self, class: Option<&ClassDef>) -> (i32, i32) {
+        let hp = class.and_then(|c| c.hp).unwrap_or(self.hero_hp);
+        let speed = class.and_then(|c| c.speed).unwrap_or(self.hero_speed);
+        (hp, speed)
+    }
+
+    /// Играть другой класс, чем записан в контенте.
+    ///
+    /// Выбор класса идёт ДО старта забега: игрок видит `classes` и передаёт
+    /// ключ, а бой собирается уже с ним. Ключ, которого нет в контенте, —
+    /// отказ с его именем, а не молчаливая игра прежним классом.
+    pub fn with_class(mut self, key: &str) -> Result<Self, LoadError> {
+        let def = self
+            .classes
+            .iter()
+            .find(|c| c.key == key)
+            .cloned()
+            .ok_or_else(|| err("класс", key, "класс не найден среди classes"))?;
+        self.class = Some(def);
+        Ok(self)
+    }
 }
 
 fn as_array<'a>(v: &'a Value, file: &str, what: &str) -> Result<&'a Vec<Value>, LoadError> {

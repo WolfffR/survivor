@@ -282,6 +282,16 @@ impl Battle {
     /// Без этого «сейв» не восстанавливал ничего: загрузка начинала забег
     /// заново и заново спавнила уже пройденные волны.
     pub fn from_save(content: Content, save: &crate::save::Save) -> Result<Self, PlayError> {
+        // Класс забега берётся из сейва, а не из контента: игрок мог выбрать
+        // другого, и продолжение чужим классом отдало бы ему не те статы и не
+        // тот набор заклинаний — без единого признака подмены.
+        let content = match &save.class {
+            Some(key) => content.with_class(key).map_err(|e| PlayError {
+                detail: "в контенте нет класса из сейва".into(),
+                key: format!("{key} ({})", e.detail),
+            })?,
+            None => content,
+        };
         let mut battle = Self::build(content, false)?;
         battle.apply_save(save)?;
         Ok(battle)
@@ -292,7 +302,11 @@ impl Battle {
             return Err(PlayError { detail: "нет волн".into(), key: "-".into() });
         }
         let mut world = World::new();
-        let hero = world.spawn((Pos { x: 0, y: 0 }, Hp { cur: content.hero_hp }, Hero, Bonus { damage: 0 }));
+        // Статы героя — база контента, переопределённая выбранным классом.
+        // Считается здесь, а не при загрузке: класс выбирает игрок, и второй
+        // выбор обязан считаться от базы, а не от предыдущего класса.
+        let (hero_hp, hero_speed) = content.stats_for(content.class.as_ref());
+        let hero = world.spawn((Pos { x: 0, y: 0 }, Hp { cur: hero_hp }, Hero, Bonus { damage: 0 }));
         let effects = effect_table();
         // Пассивки класса — те же эффекты, что и у улучшений, и применяются
         // к герою до первого спавна: класс задаёт стартовые статы данными,
@@ -306,7 +320,7 @@ impl Battle {
         let mut battle = Self {
             world,
             hero,
-            hero_speed: content.hero_speed,
+            hero_speed,
             hero_dir: (0, 0),
             seed: content.seed,
             limits: content.limits,
@@ -314,9 +328,19 @@ impl Battle {
             offered: Vec::new(),
             choice_index: 0,
             tick: 0,
-            spells: content
+            spells: {
+                // Стартовый набор класса сужает список заклинаний боя. Класс
+                // без списка (или его отсутствие) оставляет все заклинания
+                // контента — прежнее поведение.
+                let allowed = content
+                    .class
+                    .as_ref()
+                    .map(|c| c.spells.clone())
+                    .unwrap_or_default();
+                content
                 .spells
                 .into_iter()
+                .filter(|s| allowed.is_empty() || allowed.iter().any(|k| k == &s.key))
                 .map(|spell| {
                     let next = match spell.trigger {
                         Trigger::Interval { every } => every,
@@ -324,7 +348,8 @@ impl Battle {
                     };
                     LiveSpell { spell, next }
                 })
-                .collect(),
+                .collect()
+            },
             enemies: content.enemies,
             waves: content.waves,
             upgrades: content.upgrades,

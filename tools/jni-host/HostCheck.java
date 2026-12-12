@@ -152,6 +152,34 @@ public class HostCheck {
         check("clockAdvance отвергает короткий массив: 2",
               Native.clockAdvance(16, new int[0]) == 2);
 
+
+        // Выбор класса перед забегом: меню из контента, открытие выбранным
+        // классом, отказ на чужой ключ. Это новый контракт, и он проверяется
+        // на границе JNI, а не только через Rust-обёртки.
+        byte[] menu = new byte[128];
+        int mlen = Native.classOptions(content, menu, ',');
+        String list = new String(menu, 0, Math.max(mlen, 0), "UTF-8");
+        check("classOptions() даёт меню из контента: " + list,
+              list.equals("core:glass,core:tank"));
+        check("classOptions() с пустым массивом отдаёт длину: " + mlen,
+              Native.classOptions(content, new byte[0], ',') == mlen);
+
+        Native.reset();
+        check("openWithClass(glass) -> 0", Native.openWithClass(content, "core:glass") == 0);
+        byte[] cur = new byte[64];
+        int clen = Native.currentClass(cur);
+        check("currentClass() = core:glass, получили " + new String(cur, 0, Math.max(clen, 0), "UTF-8"),
+              new String(cur, 0, Math.max(clen, 0), "UTF-8").equals("core:glass"));
+        Native.state(st);
+        check("hp выбранного класса 55, а не 240 из контента: " + st[1], st[1] == 55);
+        Native.reset();
+        check("openWithClass(ghost) отвергнут кодом 5",
+              Native.openWithClass(content, "core:ghost") == 5);
+        Native.reset();
+        check("open() без класса играет объявленный tank",
+              Native.open(content) == 0 && Native.currentClass(cur) > 0
+              && new String(cur, 0, Native.currentClass(cur), "UTF-8").equals("core:tank"));
+
         // Сейв и загрузка: путь, которым приложение сохраняет забег.
         File save = File.createTempFile("survivor-run", ".save");
         int cs = Native.save(save.getAbsolutePath(), content);

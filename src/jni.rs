@@ -447,3 +447,77 @@ pub extern "system" fn Java_com_wolf_survivor_Native_clock(
 ) -> jint {
     unsafe { write_ints(env, out, 3, |p| ffi::survivor_clock(p, 3)) }
 }
+
+// --- выбор класса перед забегом ---
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_classOptions(
+    env: *mut JNIEnv,
+    _class: jclass,
+    dir: jstring,
+    buf: jbyteArray,
+    sep: u16,
+) -> jint {
+    unsafe {
+        if env.is_null() {
+            return 0;
+        }
+        let cap = if buf.is_null() { 0 } else { ((**env).v1_1.GetArrayLength)(env, buf) };
+        let mut is_copy: jboolean = JNI_FALSE;
+        let p = if cap > 0 {
+            ((**env).v1_1.GetByteArrayElements)(env, buf, &mut is_copy)
+        } else {
+            ptr::null_mut()
+        };
+        // Длину спрашиваем всегда, даже с пустым буфером: UI сначала узнаёт
+        // размер, потом выделяет массив.
+        let n = with_path(env, dir, |c| {
+            ffi::survivor_class_options(c, p as *mut c_char, cap.max(0) as u32, sep as u8 as c_char)
+                as jint
+        });
+        if !p.is_null() {
+            ((**env).v1_1.ReleaseByteArrayElements)(env, buf, p, 0);
+        }
+        n
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_openWithClass(
+    env: *mut JNIEnv,
+    _class: jclass,
+    dir: jstring,
+    class_key: jstring,
+) -> jint {
+    unsafe {
+        let Some(d) = cstring(get_string(env, dir)) else { return 2 };
+        let k = cstring(get_string(env, class_key)).unwrap_or_else(|| CString::new("").unwrap());
+        ffi::survivor_open_with_class(d.as_ptr(), k.as_ptr())
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_currentClass(
+    env: *mut JNIEnv,
+    _class: jclass,
+    buf: jbyteArray,
+) -> jint {
+    unsafe {
+        if buf.is_null() || env.is_null() {
+            // Длину всё равно отдаём: UI узнаёт размер до выделения.
+            return ffi::survivor_class(ptr::null_mut(), 0) as jint;
+        }
+        let cap = ((**env).v1_1.GetArrayLength)(env, buf);
+        if cap <= 0 {
+            return 0;
+        }
+        let mut is_copy: jboolean = JNI_FALSE;
+        let p = ((**env).v1_1.GetByteArrayElements)(env, buf, &mut is_copy);
+        if p.is_null() {
+            return 0;
+        }
+        let n = ffi::survivor_class(p as *mut c_char, cap as u32);
+        ((**env).v1_1.ReleaseByteArrayElements)(env, buf, p, 0);
+        n as jint
+    }
+}
