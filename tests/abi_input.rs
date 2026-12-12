@@ -172,3 +172,68 @@ fn input_without_an_open_battle_reports_its_own_code() {
     let mut out = [0i32; 7];
     assert_eq!(survivor::ffi_state(&mut out), 9, "нет боя — код 9");
 }
+
+/// Сейв и загрузка через C-ABI: то, чем пользуется приложение. Проверяется
+/// не «код 0», а то, что бой после загрузки стоит на записанном тике и поле
+/// пустое, а не населено заново первой волной.
+#[test]
+fn a_save_written_through_the_abi_comes_back_at_the_same_tick() {
+    let dir = scratch("save-abi");
+    write_arena(&dir, 100); // герой едет
+    survivor::ffi_reset();
+    let d = CString::new(dir.to_str().unwrap()).unwrap();
+    assert_eq!(survivor::ffi_open(&d), 0, "бой открылся");
+    survivor::ffi_set_move(1, 0);
+    assert_eq!(survivor::ffi_tick_to(3), 0);
+    let before = state();
+    assert_eq!(before[0], 3, "тик 3");
+    assert!(before[2] > 0, "герой реально уехал — иначе сейв ничего не проверяет");
+
+    let save_path = dir.join("run.save");
+    let p = CString::new(save_path.to_str().unwrap()).unwrap();
+    assert_eq!(survivor::ffi_save(&p, &d), 0, "сейв записан");
+    assert!(save_path.exists(), "файл сейва на диске");
+
+    // Новый бой с нуля, чтобы загрузка действительно что-то поменяла.
+    survivor::ffi_reset();
+    assert_eq!(survivor::ffi_open(&d), 0);
+    survivor::ffi_tick_to(1);
+    assert_eq!(state()[0], 1, "контроль: свежий бой на первом тике");
+
+    assert_eq!(survivor::ffi_load(&p, &d), 0, "сейв поднялся");
+    let after = state();
+    assert_eq!(after[0], before[0], "тик из сейва, а не ноль");
+    assert_eq!(after[2], before[2], "позиция героя из сейва");
+}
+
+#[test]
+fn a_save_from_another_content_set_is_refused_with_its_own_code() {
+    let dir = scratch("save-mod");
+    write_arena(&dir, 100);
+    let d = CString::new(dir.to_str().unwrap()).unwrap();
+    survivor::ffi_reset();
+    assert_eq!(survivor::ffi_open(&d), 0);
+    let save_path = dir.join("run.save");
+    let p = CString::new(save_path.to_str().unwrap()).unwrap();
+    assert_eq!(survivor::ffi_save(&p, &d), 0);
+
+    // Другой контент: тот же мод, другая версия — сейв не его.
+    let other = scratch("save-mod-other");
+    fs::write(
+        other.join("c.json"),
+        r#"{"mod":"core","version":"2","hero":{"hp":100,"speed":100},
+            "enemies":[{"id":"slime","hp":1,"speed":0}],
+            "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":1}]}]}"#,
+    )
+    .unwrap();
+    let o = CString::new(other.to_str().unwrap()).unwrap();
+    assert_eq!(
+        survivor::ffi_load(&p, &o),
+        17,
+        "сейв от другого набора контента — свой код, а не «начать заново»"
+    );
+
+    // А без файла — 16, и это отдельный код: «не читается» ≠ «чужой».
+    let missing = CString::new(dir.join("nope.save").to_str().unwrap()).unwrap();
+    assert_eq!(survivor::ffi_load(&missing, &d), 16, "нет файла — код 16");
+}

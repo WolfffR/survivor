@@ -202,6 +202,25 @@ pub struct Battle {
 
 impl Battle {
     pub fn new(content: Content) -> Result<Self, PlayError> {
+        Self::build(content, true)
+    }
+
+    /// Собрать бой и продолжить его с сейва.
+    ///
+    /// `new` начинает забег с нуля: стартовая волна спавнится, пассивки класса
+    /// применяются. При загрузке обе вещи уже позади — волна могла быть пройдена,
+    /// а бонус урона записан числом, — поэтому спавн и пассивки пропускаются, а
+    /// состояние (тик, волна, порции, заклинания) ставится из сейва.
+    ///
+    /// Без этого «сейв» не восстанавливал ничего: загрузка начинала забег
+    /// заново и заново спавнила уже пройденные волны.
+    pub fn from_save(content: Content, save: &crate::save::Save) -> Result<Self, PlayError> {
+        let mut battle = Self::build(content, false)?;
+        battle.apply_save(save)?;
+        Ok(battle)
+    }
+
+    fn build(content: Content, start: bool) -> Result<Self, PlayError> {
         if content.waves.is_empty() {
             return Err(PlayError { detail: "нет волн".into(), key: "-".into() });
         }
@@ -258,6 +277,9 @@ impl Battle {
             class_key,
         };
         battle.fired = vec![0; battle.waves.len()];
+        if !start {
+            return Ok(battle);
+        }
         {
             let (key, list) = passives;
             for ef in &list {
@@ -270,6 +292,93 @@ impl Battle {
             battle.spawn_wave_burst(0, 0)?;
         }
         Ok(battle)
+    }
+
+    /// Поставить бой в состояние из сейва: тик, герой, бонус, прогресс волн и
+    /// расписание заклинаний.
+    ///
+    /// Проверяется то, что могло разъехаться между контентом и сейвом: сейв
+    /// помнит больше волн, чем есть сейчас, или заклинание по ключу пропало.
+    /// Молча начинать забег с нуля в этом случае нельзя — игрок потеряет
+    /// прогресс и не узнает почему.
+    fn apply_save(&mut self, save: &crate::save::Save) -> Result<(), PlayError> {
+        if save.fired.len() > self.waves.len() {
+            return Err(PlayError {
+                detail: format!(
+                    "в сейве {} порций волн, а в контенте {} волн",
+                    save.fired.len(),
+                    self.waves.len()
+                ),
+                key: "save.waves".into(),
+            });
+        }
+        if save.wave_index > self.waves.len() - 1 {
+            return Err(PlayError {
+                detail: format!(
+                    "сейв на волне {}, а волн в контенте {}",
+                    save.wave_index + 1,
+                    self.waves.len()
+                ),
+                key: "save.waves".into(),
+            });
+        }
+        for (key, next) in &save.spells {
+            let live = self
+                .spells
+                .iter_mut()
+                .find(|s| &s.spell.key == key)
+                .ok_or_else(|| PlayError {
+                    detail: "в контенте нет заклинания из сейва".into(),
+                    key: key.clone(),
+                })?;
+            live.next = *next;
+        }
+
+        self.tick = save.tick;
+        self.wave_index = save.wave_index;
+        self.fired = save.fired.clone();
+        self.fired.resize(self.waves.len(), 0);
+        self.spawned_so_far = save.spawned_so_far;
+        self.chose = save.chose;
+        self.choice_index = save.choice_serial;
+        self.pending = false;
+        self.offered.clear();
+        self.offered_at_spawned = None;
+        self.done = false;
+
+        if let Ok(mut pos) = self.world.get::<&mut Pos>(self.hero) {
+            pos.x = save.hero_x;
+            pos.y = save.hero_y;
+        }
+        if let Ok(mut hp) = self.world.get::<&mut Hp>(self.hero) {
+            hp.cur = save.hero_hp;
+        }
+        if let Ok(mut bonus) = self.world.get::<&mut Bonus>(self.hero) {
+            bonus.damage = save.bonus;
+        }
+        self.hero_dir = (0, 0);
+        Ok(())
+    }
+
+    /// Прогресс волн: (номер волны, сколько порций каждой вышло, сколько врагов
+    /// вышло за бой). Не выводится из тика: волна по зачистке приходит по
+    /// состоянию поля, а не по времени, и тик о ней ничего не говорит.
+    pub fn wave_progress(&self) -> (usize, Vec<u32>, u32) {
+        (self.wave_index, self.fired.clone(), self.spawned_so_far)
+    }
+
+    /// Был ли уже выбор улучшения в этом забеге.
+    pub fn chose(&self) -> bool {
+        self.chose
+    }
+
+    /// Когда выстрелит каждое интервальное заклинание, по ключу.
+    pub fn spell_schedule(&self) -> Vec<(String, u32)> {
+        self.spells
+            .iter()
+            .filter(|s| matches!(s.spell.trigger, Trigger::Interval { .. }))
+            .map(|s| (s.spell.key.clone(), s.next))
+            .collect()
     }
 
     pub fn tick(&self) -> u32 { self.tick }

@@ -165,6 +165,10 @@ public final class Native {
             case 12: return "buffer too small";
             case 13: return "battle not open";
             case 14: return "input blocked";
+            case 15: return "stride narrower than width";
+            case 16: return "save file unreadable or unwritable";
+            case 17: return "save from another content set";
+            case 18: return "save progress does not fit the content";
             case -1: return "content load failed";
             default: return "unknown code " + code;
         }
@@ -187,4 +191,27 @@ public final class Native {
 
     /** Сколько short нужно для кадра при шаге строки окна. */
     public static native int rgb565Len(int width, int height, int stride);
+
+    /**
+     * Записать прогресс боя (тик, волну, героя, бонус) в файл.
+     *
+     * <p>Атомарно: временный файл рядом, sync, rename. Обрыв записи не портит
+     * прошлый сейв. {@code contentDir} нужен ради списка модов и версий —
+     * сейв хранит ключи, а не индексы.
+     *
+     * @return 0 успех; 4 контент не читается; 9 бой не открыт; 16 не записался
+     */
+    public static native int save(String path, String contentDir);
+
+    /**
+     * Поднять бой из сейва вместо текущего.
+     *
+     * <p>Загруженный бой продолжается с записанного тика: пройденные волны не
+     * спавнятся снова, интервалы заклинаний не сбрасываются. Отказ не начинает
+     * забег молча — у каждого случая свой код.
+     *
+     * @return 0 успех; 4 контент не читается; 16 сейв не читается;
+     *         17 сейв не от этого контента; 18 прогресс не сходится с контентом
+     */
+    public static native int load(String path, String contentDir);
 }

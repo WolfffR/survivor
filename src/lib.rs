@@ -133,3 +133,11 @@ pub fn ffi_draw_rgb565(out: &mut [u16], tick: u32, width: u32, height: u32, stri
 pub fn ffi_rgb565_len(width: u32, height: u32, stride: u32) -> u32 {
     ffi::survivor_rgb565_len(width, height, stride)
 }
+
+pub fn ffi_save(path: &std::ffi::CStr, content: &std::ffi::CStr) -> i32 {
+    ffi::survivor_save(path.as_ptr(), content.as_ptr())
+}
+
+pub fn ffi_load(path: &std::ffi::CStr, content: &std::ffi::CStr) -> i32 {
+    ffi::survivor_load(path.as_ptr(), content.as_ptr())
+}

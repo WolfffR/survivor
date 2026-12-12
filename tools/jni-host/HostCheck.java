@@ -120,8 +120,23 @@ public class HostCheck {
         check("renderFrame -> 0, получили " + rc, rc == 0);
         check("PNG создан и не пуст: " + png.length() + " байт", png.length() > 0);
 
+        // Сейв и загрузка: путь, которым приложение сохраняет забег.
+        File save = File.createTempFile("survivor-run", ".save");
+        int cs = Native.save(save.getAbsolutePath(), content);
+        check("save -> 0, получили " + cs, cs == 0);
+        check("файл сейва не пуст: " + save.length() + " байт", save.length() > 0);
+
         Native.reset();
         check("после reset() state() -> 9 (боя нет)", Native.state(st) == 9);
+        int cl = Native.load(save.getAbsolutePath(), content);
+        check("load -> 0, получили " + cl, cl == 0);
+        check("после load() бой снова есть: " + Native.state(st), Native.state(st) == 0);
+        check("чужой каталог контента -> 4",
+              Native.load(save.getAbsolutePath(), content + "-нет-такого") == 4);
+        check("запись сейва в несуществующий каталог -> 16",
+              Native.save("/нет/каталога/run.save", content) == 16);
+        check("загрузка несуществующего сейва -> 16",
+              Native.load("/нет/каталога/run.save", content) == 16);
 
         System.out.println(failed == 0 ? "\nВСЁ ЗЕЛЁНОЕ" : "\nПРОВАЛОВ: " + failed);
         System.exit(failed == 0 ? 0 : 1);

@@ -18,7 +18,7 @@ use crate::content::{Content, ModRef};
 use crate::sim::Battle;
 
 /// Версия формата сейва. Растёт, когда меняется смысл полей.
-pub const SAVE_SCHEMA: u32 = 1;
+pub const SAVE_SCHEMA: u32 = 2;
 
 #[derive(Debug)]
 pub struct SaveError {
@@ -51,6 +51,20 @@ pub struct Save {
     pub hero_y: i32,
     pub bonus: i32,
     pub choice_serial: u64,
+    /// На какой волне забег и сколько порций каждой волны уже вышло.
+    /// Без этого загрузка начинала забег заново: `Battle::new` спавнит
+    /// первую волну и не знает, что она давно пройдена.
+    pub wave_index: usize,
+    pub fired: Vec<u32>,
+    /// Сколько врагов вышло за бой — по нему опознаётся пауза между порциями,
+    /// на которой открывался выбор.
+    pub spawned_so_far: u32,
+    /// Выбор улучшения уже был в забеге (режим «один раз за бой»).
+    pub chose: bool,
+    /// Когда выстрелит каждое интервальное заклинание: ключ и абсолютный тик.
+    /// Тик без расписания не восстанавливает ритм: после загрузки заклинание
+    /// выстрелило бы сразу вместо «через остаток интервала».
+    pub spells: Vec<(String, u32)>,
 }
 
 impl Save {
@@ -66,6 +80,11 @@ impl Save {
             hero_y: y,
             bonus: b.bonus(),
             choice_serial: b.choice_serial(),
+            wave_index: b.wave_progress().0,
+            fired: b.wave_progress().1,
+            spawned_so_far: b.wave_progress().2,
+            chose: b.chose(),
+            spells: b.spell_schedule(),
         }
     }
 
@@ -82,6 +101,11 @@ impl Save {
             .iter()
             .map(|m| serde_json::json!({ "id": m.id, "version": m.version }))
             .collect();
+        let spells: Vec<Value> = self
+            .spells
+            .iter()
+            .map(|(k, next)| serde_json::json!({ "key": k, "next": next }))
+            .collect();
         serde_json::json!({
             "schema": self.schema,
             "mods": mods,
@@ -89,6 +113,13 @@ impl Save {
             "hero": { "x": self.hero_x, "y": self.hero_y, "hp": self.hero_hp },
             "bonus": self.bonus,
             "choice_serial": self.choice_serial,
+            "waves": {
+                "index": self.wave_index,
+                "fired": self.fired,
+                "spawned": self.spawned_so_far,
+                "chose": self.chose,
+            },
+            "spells": spells,
         })
         .to_string()
     }
@@ -137,6 +168,58 @@ impl Save {
                 .and_then(|v| v.as_i64())
                 .ok_or_else(|| e("hero", format!("нет поля {key}")))
         };
+        // Прогресс волн и расписание заклинаний — поля схемы 2. Сейв схемы 1
+        // их не содержит, и это не ошибка: он читается с началом забега,
+        // потому что больше про него ничего не известно.
+        let waves = obj.get("waves").and_then(|v| v.as_object());
+        let wave_index = match waves.and_then(|w| w.get("index")) {
+            None => 0,
+            Some(v) => v
+                .as_u64()
+                .ok_or_else(|| e("waves.index", "номер волны — целое"))?
+                as usize,
+        };
+        let fired: Vec<u32> = match waves.and_then(|w| w.get("fired")) {
+            None => Vec::new(),
+            Some(v) => v
+                .as_array()
+                .ok_or_else(|| e("waves.fired", "порции волн — массив"))?
+                .iter()
+                .map(|n| {
+                    n.as_u64()
+                        .map(|n| n as u32)
+                        .ok_or_else(|| e("waves.fired", "порция — целое >= 0"))
+                })
+                .collect::<Result<_, _>>()?,
+        };
+        let spawned_so_far = waves
+            .and_then(|w| w.get("spawned"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32;
+        let chose = waves
+            .and_then(|w| w.get("chose"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let spells: Vec<(String, u32)> = match obj.get("spells") {
+            None => Vec::new(),
+            Some(v) => v
+                .as_array()
+                .ok_or_else(|| e("spells", "расписание заклинаний — массив"))?
+                .iter()
+                .enumerate()
+                .map(|(i, item)| {
+                    let key = item
+                        .get("key")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| e("spells", format!("заклинание #{i} без key")))?;
+                    let next = item
+                        .get("next")
+                        .and_then(|v| v.as_u64())
+                        .ok_or_else(|| e("spells", format!("заклинание {key} без next")))?;
+                    Ok((key.to_string(), next as u32))
+                })
+                .collect::<Result<_, SaveError>>()?,
+        };
         Ok(Self {
             schema,
             mods,
@@ -146,6 +229,11 @@ impl Save {
             hero_y: hind("y")? as i32,
             bonus: int("bonus")? as i32,
             choice_serial: obj.get("choice_serial").and_then(|v| v.as_u64()).unwrap_or(0),
+            wave_index,
+            fired,
+            spawned_so_far,
+            chose,
+            spells,
         })
     }
 

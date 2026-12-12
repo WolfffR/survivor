@@ -375,3 +375,35 @@ pub extern "system" fn Java_com_wolf_survivor_Native_rgb565Len(
     }
     ffi::survivor_rgb565_len(width as u32, height as u32, stride as u32) as jint
 }
+
+/// Сейв: записать прогресс боя в файл. Моды берутся из того же каталога,
+/// с которым бой загружен, — иначе сейв запишет чужой набор и не откроется.
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_save(
+    env: *mut JNIEnv,
+    _class: jclass,
+    path: jstring,
+    dir: jstring,
+) -> jint {
+    unsafe {
+        let Some(p) = cstring(get_string(env, path)) else { return 2 };
+        let Some(d) = cstring(get_string(env, dir)) else { return 2 };
+        ffi::survivor_save(p.as_ptr(), d.as_ptr())
+    }
+}
+
+/// Сейв: поднять бой из файла. Отказ не «начинает заново» молча — у него свой
+/// код (16/17/18), приложение решает, показать ошибку или новый забег.
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_load(
+    env: *mut JNIEnv,
+    _class: jclass,
+    path: jstring,
+    dir: jstring,
+) -> jint {
+    unsafe {
+        let Some(p) = cstring(get_string(env, path)) else { return 2 };
+        let Some(d) = cstring(get_string(env, dir)) else { return 2 };
+        ffi::survivor_load(p.as_ptr(), d.as_ptr())
+    }
+}
