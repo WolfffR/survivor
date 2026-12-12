@@ -20,6 +20,28 @@ TARGET_SDK=34
 rm -rf "$BUILD"
 mkdir -p "$BUILD"/{res,compiled,classes,dex,apk}
 
+# Пересборка нативной части — ДО создания каталогов сборки.
+# Раньше это стояло посреди скрипта, а build_android.sh создаёт свой рабочий
+# каталог внутри $BUILD: вызов после rm -rf оставлял скрипт без каталога
+# («cd: .android-build: No such file or directory»).
+# Ещё одна причина держать это здесь: готовая .so из target/ молча устаревает,
+# и правки Rust не попадают в APK — выглядит как «код изменён, поведение то же».
+SO_AARCH64="$PROJ/target/aarch64-linux-android/release/libsurvivor.so"
+NEEDS_REBUILD=0
+if [ ! -f "$SO_AARCH64" ]; then
+    NEEDS_REBUILD=1
+elif [ -n "$(find "$PROJ/src" "$PROJ/Cargo.toml" -newer "$SO_AARCH64" 2>/dev/null | head -1)" ]; then
+    NEEDS_REBUILD=1
+fi
+if [ "$NEEDS_REBUILD" = "1" ]; then
+    echo "пересобираю libsurvivor.so (исходники новее)"
+    "$PROJ/build_android.sh" >/tmp/survivor-ndk.log 2>&1 || {
+        echo "build_android.sh упал, см. /tmp/survivor-ndk.log" >&2
+        tail -20 /tmp/survivor-ndk.log >&2
+        exit 7
+    }
+fi
+
 # Версия растёт сама: versionCode = число коммитов, versionName = 0.<N>.
 # Без растущего versionCode Android откажется ставить обновление поверх.
 COMMITS=$(git -C "$PROJ" rev-list --count HEAD)
@@ -88,25 +110,7 @@ javac -source 8 -target 8 -encoding UTF-8 \
 cp "$BUILD/apk/base.apk" "$BUILD/apk/unsigned.apk"
 (cd "$BUILD/dex" && zip -q "$BUILD/apk/unsigned.apk" classes.dex)
 
-# 3.5 Пересобрать нативную часть, если она устарела.
-# Раньше здесь бралась готовая .so из target/ и НЕ пересобиралась: правки
-# Rust молча не попадали в APK, а выглядело это как «код изменён, поведение
-# прежнее». Проверяем свежесть по любому .rs и пересобираем при отставании.
 SO="$PROJ/target/aarch64-linux-android/release/libsurvivor.so"
-NEEDS_REBUILD=0
-if [ ! -f "$SO" ]; then
-    NEEDS_REBUILD=1
-elif [ -n "$(find "$PROJ/src" "$PROJ/Cargo.toml" -newer "$SO" 2>/dev/null | head -1)" ]; then
-    NEEDS_REBUILD=1
-fi
-if [ "$NEEDS_REBUILD" = "1" ]; then
-    echo "пересобираю libsurvivor.so (исходники новее)"
-    "$PROJ/build_android.sh" >/tmp/survivor-ndk.log 2>&1 || {
-        echo "build_android.sh упал, см. /tmp/survivor-ndk.log" >&2
-        tail -20 /tmp/survivor-ndk.log >&2
-        exit 7
-    }
-fi
 [ -f "$SO" ] || { echo "нет libsurvivor.so, сначала build_android.sh" >&2; exit 7; }
 mkdir -p "$BUILD/lib/arm64-v8a"
 cp "$SO" "$BUILD/lib/arm64-v8a/libsurvivor.so"

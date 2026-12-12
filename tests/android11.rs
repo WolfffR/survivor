@@ -587,3 +587,30 @@ fn a_failed_frame_reports_its_code_instead_of_returning_silently() {
         "нет отметки первого удачного кадра: не отличить «не рисовалось» от «рисовалось»"
     );
 }
+
+#[test]
+fn the_native_rebuild_happens_before_the_build_dir_is_scrubbed() {
+    // build_android.sh создаёт свой каталог ВНУТРИ .android-build, а
+    // build_apk.sh начинается с rm -rf .android-build. Когда вызов
+    // пересборки стоял в середине скрипта, сборка падала с
+    // "cd: .android-build: No such file or directory" — и APK не собирался
+    // вовсе, хотя тесты были зелёные.
+    let src = read("build_apk.sh");
+    let rm_at = src.find("rm -rf \"$BUILD\"").expect("нет очистки каталога сборки");
+    let rebuild_at = src
+        .find("build_android.sh\" >/tmp/survivor-ndk.log")
+        .expect("нет вызова пересборки нативной части");
+    assert!(
+        rebuild_at > rm_at,
+        "пересборка .so обязана идти ПОСЛЕ очистки каталога сборки, иначе он пропадёт"
+    );
+
+    // Ровно один ВЫЗОВ: два — признак, что блок скопировали.
+    // Считаем именно запуск ("$PROJ/build_android.sh" в кавычках), а не
+    // упоминание имени в тексте сообщения об ошибке.
+    let calls = src.matches("\"$PROJ/build_android.sh\" >").count();
+    assert_eq!(
+        calls, 1,
+        "запусков build_android.sh {calls}: дублирующий блок ломает порядок"
+    );
+}
