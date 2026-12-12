@@ -28,9 +28,13 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     private volatile boolean running;
     private final SurfaceHolder holder;
 
-    /** Пиксели кадра из Rust: ARGB для Bitmap. */
-    private Bitmap frame;
-    private int[] pixels;
+    /**
+     * Текущий кадр — Bitmap и буфер пикселей ОДНИМ объектом.
+     *
+     * volatile: смена размера подменяет ссылку целиком, и игровой поток
+     * видит либо старый Target, либо новый, но не их смесь.
+     */
+    private volatile FrameTarget target;
     private final Paint paint = new Paint();
     private final Paint buttonPaint = new Paint();
     private final Paint textPaint = new Paint();
@@ -126,10 +130,21 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
 
     @Override
     public void surfaceChanged(SurfaceHolder h, int format, int w, int hgt) {
-        // Размер кадра — под поверхность. Буфер Rust переиспользуется,
-        // поэтому пересоздание при смене размера происходит один раз.
-        frame = Bitmap.createBitmap(w, hgt, Bitmap.Config.ARGB_8888);
-        pixels = new int[w * hgt];
+        // Размер кадра — под поверхность. Старый Target не трогаем:
+        // цикл может рисовать в него прямо сейчас и дорисует до конца.
+        // Новая ссылка подменяется одной операцией (volatile).
+        if (w <= 0 || hgt <= 0) return;
+        FrameTarget cur = target;
+        if (cur != null && cur.width == w && cur.height == hgt) {
+            return;   // размер тот же — буфер не пересоздаём
+        }
+        try {
+            target = new FrameTarget(w, hgt);
+            Log.i(TAG, "кадр " + w + "x" + hgt);
+        } catch (Throwable e) {
+            // Не хватило памяти на 1080x2400 — не роняемся, живём без кадра.
+            Log.e(TAG, "не создал кадр " + w + "x" + hgt, e);
+        }
     }
 
     @Override
@@ -255,22 +270,25 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
      * вызывающим и не убивает поток цикла. Раньше такие сбои замораживали игру.
      */
     private void renderFrameOnce() {
-        if (frame == null || pixels == null) {
+        // Снимок на весь кадр: если surfaceChanged подменит размер посреди
+        // отрисовки, дорисуем в свой Target, а не в чужой массив.
+        FrameTarget t = target;
+        if (t == null || t.bitmap.isRecycled()) {
             return;
         }
-        int w = frame.getWidth();
-        int h = frame.getHeight();
+        int w = t.width;
+        int h = t.height;
         if (w <= 0 || h <= 0) return;
         if (Native.draw(targetTick, w, h) != 0) {
             return;
         }
         int[] len = new int[1];
         long ptr = Native.framePtr(len);
-        if (ptr == 0 || len[0] != w * h * 3) {
+        if (ptr == 0 || len[0] != t.rgbBytes()) {
             return;
         }
-        rgbaFromRgb(ptr, pixels, w * h);
-        frame.setPixels(pixels, 0, w, 0, 0, w, h);
+        rgbaFromRgb(ptr, t.pixels, w * h);
+        t.bitmap.setPixels(t.pixels, 0, w, 0, 0, w, h);
         SurfaceHolder hh = holder;
         if (hh == null || !hh.getSurface().isValid()) {
             return;
@@ -283,7 +301,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         }
         if (canvas == null) return;
         try {
-            canvas.drawBitmap(frame, 0, 0, paint);
+            canvas.drawBitmap(t.bitmap, 0, 0, paint);
             drawUpdateButton(canvas);
         } finally {
             try {

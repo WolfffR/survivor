@@ -245,3 +245,82 @@ fn a_disallowed_install_source_is_not_treated_as_hopeless() {
          установщик даёт ActivityNotFoundException"
     );
 }
+
+#[test]
+fn a_size_change_never_mixes_old_and_new_frame_buffers() {
+    // Было два отдельных поля: Bitmap frame и int[] pixels. surfaceChanged
+    // менял их по одному, пока игровой поток рисовал, — поток брал ширину
+    // из НОВОГО bitmap и заполнял СТАРЫЙ массив. На Android это
+    // ArrayIndexOutOfBounds или "Can't call setPixels on a recycled bitmap",
+    // и «через раз»: зависит от попадания кадра в момент смены размера.
+    let src = read("android/app/src/main/java/com/wolf/survivor/GameView.java");
+
+    // Размер и буфер обязаны жить в одном объекте.
+    assert!(
+        src.contains("FrameTarget"),
+        "нет FrameTarget: Bitmap и массив пикселей снова разъедутся по разным полям"
+    );
+
+    // Ссылка на кадр обязана быть volatile: подмена одной операцией.
+    let line = src.lines()
+        .find(|l| l.contains("FrameTarget target"))
+        .expect("нет поля target");
+    assert!(
+        line.contains("volatile"),
+        "поле target обязано быть volatile, иначе поток увидит частично записанную ссылку: {line}"
+    );
+
+    // Цикл обязан работать со СНИМКОМ ссылки, а не читать поле много раз:
+    // иначе между чтениями может произойти подмена.
+    let i = src.find("private void renderFrameOnce").expect("нет renderFrameOnce");
+    let rest = &src[i..];
+    let end = rest.find("\n    }").unwrap_or(rest.len());
+    let body = &rest[..end];
+    assert!(
+        body.contains("FrameTarget t = target;"),
+        "renderFrameOnce обязан делать снимок ссылки в локальную переменную"
+    );
+    // После снимка поле читать нельзя: между чтениями может произойти
+    // подмена размера, и кадр соберётся из двух разных Target.
+    let after = &body[body.find("FrameTarget t = target;").unwrap()..];
+    let reads: Vec<&str> = after
+        .lines()
+        .filter(|l| l.contains("target."))
+        .map(|l| l.trim())
+        .collect();
+    assert!(
+        reads.is_empty(),
+        "после снимка renderFrameOnce снова читает поле target (гонка со сменой размера): {reads:?}"
+    );
+    // Буфер кадра тут создавать нельзя. Мелкие массивы для длины (new int[1])
+    // законны — проверяем именно пиксельные буферы по размеру кадра.
+    assert!(
+        !body.contains("new int[w") && !body.contains("createBitmap"),
+        "renderFrameOnce создаёт буфер кадра: размер меняется только в surfaceChanged"
+    );
+}
+
+#[test]
+fn the_frame_target_keeps_size_and_buffer_together() {
+    // Инвариант самого класса: width*height*3 == размер буфера RGB,
+    // и pixels ровно width*height. Разъедутся — получим ту же гонку,
+    // только внутри одного класса.
+    let src = read("android/app/src/main/java/com/wolf/survivor/FrameTarget.java");
+    assert!(
+        src.contains("new int[width * height]"),
+        "буфер пикселей обязан быть width*height"
+    );
+    assert!(
+        src.contains("return width * height * 3;"),
+        "ожидаемый размер RGB обязан быть width*height*3"
+    );
+    // volatile живёт на ПОЛЕ в GameView (ссылка подменяется из другого
+    // потока), а не внутри FrameTarget. Здесь проверяем, что сам класс
+    // неизменяем: поля final, иначе снимок перестанет быть снимком.
+    for f in ["final Bitmap bitmap", "final int[] pixels", "final int width", "final int height"] {
+        assert!(
+            src.contains(f),
+            "поле FrameTarget не final ({f}): снимок перестанет быть неизменяемым"
+        );
+    }
+}
