@@ -61,7 +61,99 @@ struct Xp { value: i32 }
 struct Hero;
 struct Bonus { damage: i32 }
 struct Shot { damage: i32, target: Entity }
-struct Touch { damage: i32 }
+
+/// Летящий снаряд. Позиция живёт в общем `Pos`, здесь — направление и время.
+///
+/// Направление в MILLI (1000 = полная скорость по оси): без f32, чтобы бой
+/// воспроизводился от сида на любой платформе.
+struct Projectile {
+    damage: i32,
+    dir_x_milli: i32,
+    dir_y_milli: i32,
+    /// Остаток пути по осям, в милли — чтобы скорость меньше 1 единицы за тик
+    /// не терялась в округлении: без него снаряд со скоростью 0.5 стоял бы.
+    rem_x: i64,
+    rem_y: i64,
+    ttl: u32,
+}
+
+/// Доля пути вдоль отрезка (a -> b), на которой он впервые попадает в квадрат
+/// со стороной 2r вокруг точки t. MILLI, граница включительная.
+///
+/// Нужен, чтобы из нескольких врагов на пути выбрать ПЕРВОГО, а не первого
+/// выданного `hecs`: порядок обхода — не порядок вдоль траектории.
+fn hit_fraction_milli(
+    ax: i32, ay: i32, bx: i32, by: i32, tx: i32, ty: i32, r: i32,
+) -> Option<u32> {
+    if r < 0 {
+        return None;
+    }
+    // enter/exit как дроби enter_n/enter_d, сравнение умножением на i128:
+    // деление срезало бы касание ровно на границе.
+    let (mut en, mut ed) = (0i128, 1i128);
+    let (mut xn, mut xd) = (1i128, 1i128);
+    let r = i128::from(r);
+    for (a, b, t) in [(ax, bx, tx), (ay, by, ty)] {
+        let a = i128::from(a);
+        let d = i128::from(b) - a;
+        let rel = i128::from(t) - a;
+        if d == 0 {
+            // Отрезок перпендикулярен оси: либо стоит в полосе, либо промах.
+            if rel.abs() > r {
+                return None;
+            }
+            continue;
+        }
+        let center = rel * d.signum();
+        let lo = (center - r, d.abs());
+        let hi = (center + r, d.abs());
+        if lo.0 * ed > en * lo.1 {
+            en = lo.0;
+            ed = lo.1;
+        }
+        if hi.0 * xd < xn * hi.1 {
+            xn = hi.0;
+            xd = hi.1;
+        }
+        if en * xd > xn * ed {
+            return None;
+        }
+    }
+    Some(((1000 * en) / ed) as u32)
+}
+
+/// Целочисленный квадратный корень (метод Ньютона). Нужен для нормализации
+/// направления без f32: `f32::sqrt` даёт разное округление на разных
+/// платформах, и «тот же сид — тот же бой» перестаёт держаться.
+fn isqrt64(n: u64) -> u64 {
+    if n < 2 {
+        return n;
+    }
+    let mut x = n;
+    let mut y = (x + 1) / 2;
+    while y < x {
+        x = y;
+        y = (x + n / x) / 2;
+    }
+    x
+}
+
+/// Шаг полёта по одной оси: целая часть откладывается в позицию, дробная
+/// остаётся в остатке. Так скорость 0.5 за тик даёт сдвиг на 1 через тик,
+/// а не ноль навсегда.
+fn advance(pos: i32, rem: i64, dir_milli: i32, speed: i32) -> (i32, i64) {
+    let delta = rem + i64::from(dir_milli) * i64::from(speed);
+    let next = i64::from(pos) + delta / 1000;
+    let clamped = next.clamp(i64::from(i32::MIN), i64::from(i32::MAX));
+    (clamped as i32, if next == clamped { delta % 1000 } else { 0 })
+}
+struct Touch {
+    damage: i32,
+    /// Раз в сколько тиков бьёт. 1 — каждый тик.
+    every: u32,
+    /// С какого тика удар снова разрешён. 0 — сразу.
+    ready: u32,
+}
 /// Позиция тела на начало тика. Нужна контакту: враг, который за один тик
 /// перелетает героя, по конечной позиции его не касается, а по пути — касается.
 #[derive(Clone, Copy)]
@@ -220,6 +312,9 @@ pub struct Battle {
     hero_speed: i32,
     /// Дополнительные снаряды за выстрел — цель улучшения «снаряды».
     extra_shots: i32,
+    /// Скорость снаряда за тик. Берётся из спелла при выстреле; поле нужно,
+    /// чтобы система полёта не ходила в контент за каждым снарядом.
+    projectile_speed: i32,
     /// Прибавка к темпу стрельбы (минус к интервалу в тиках).
     interval_bonus: i32,
     hero_dir: (i32, i32),
@@ -241,6 +336,10 @@ pub struct Battle {
     /// по одной порции за раз; волна без `every` — одна порция на всю жизнь.
     fired: Vec<u32>,
     pending: bool,
+    /// Сколько выборов заработано и ещё не потрачено. Ступень опыта даёт
+    /// один; меню тратит один. Очередь, а не флаг: крупная орба может
+    /// перекрыть две ступени, и второй выбор терять нельзя.
+    pending_choices: u32,
     chose: bool,
     /// Сколько врагов вышло за бой. Идентификатор паузы между ступенями:
     /// по нему видно, что предложение на ЭТОЙ паузе уже открывали.
@@ -326,6 +425,7 @@ impl Battle {
             hero,
             hero_speed,
             extra_shots: 0,
+            projectile_speed: 6,
             interval_bonus: 0,
             hero_dir: (0, 0),
             seed: content.seed,
@@ -363,6 +463,7 @@ impl Battle {
             wave_index: 0,
             fired: Vec::new(),
             pending: false,
+            pending_choices: 0,
             chose: false,
             spawned_so_far: 0,
             offered_at_spawned: None,
@@ -487,6 +588,53 @@ impl Battle {
 
     pub fn step_once(&mut self) -> Result<(), PlayError> {
         self.step()
+    }
+
+    /// Родить летящий снаряд в сторону цели.
+    ///
+    /// Направление считается один раз, целыми в MILLI: длина нормализуется
+    /// вручную, без f32, чтобы тот же сид давал тот же полёт на любой машине.
+    fn spawn_projectile(
+        &mut self,
+        target: Entity,
+        damage: i32,
+        pdef: crate::content::ProjectileDef,
+    ) -> Result<(), PlayError> {
+        let Ok(hero) = self.world.get::<&Pos>(self.hero) else {
+            return Ok(());
+        };
+        let (hx, hy) = (hero.x, hero.y);
+        drop(hero);
+        let Ok(tp) = self.world.get::<&Pos>(target) else {
+            return Ok(());
+        };
+        let (dx, dy) = (tp.x - hx, tp.y - hy);
+        drop(tp);
+        // Нормализация целыми: len = sqrt(dx^2+dy^2) через целочисленный корень,
+        // чтобы не зависеть от f32-округления.
+        let len = isqrt64((dx as i64 * dx as i64 + dy as i64 * dy as i64) as u64);
+        let (dir_x, dir_y) = if len == 0 {
+            // Цель ровно на герое: стреляем вправо, чтобы снаряд не стоял.
+            (1000, 0)
+        } else {
+            (
+                ((dx as i64) * 1000 / len as i64) as i32,
+                ((dy as i64) * 1000 / len as i64) as i32,
+            )
+        };
+        self.projectile_speed = pdef.speed;
+        self.world.spawn((
+            Pos { x: hx, y: hy },
+            Projectile {
+                damage,
+                dir_x_milli: dir_x,
+                dir_y_milli: dir_y,
+                rem_x: 0,
+                rem_y: 0,
+                ttl: pdef.ttl,
+            },
+        ));
+        Ok(())
     }
 
     pub fn place_shot(&mut self, damage: i32) -> Result<(), PlayError> {
@@ -752,6 +900,21 @@ impl Battle {
     /// Экранные координаты снарядов на поле (для отладочного рендера).
     /// У снаряда нет собственной позиции — он летит сразу в цель, поэтому
     /// рисуется в точке цели: это честно отражает его состояние.
+    /// Сколько снарядов сейчас в полёте. Нужен тестам: «умер по ttl» и
+    /// «исчез после попадания» — это наблюдаемые факты, а не догадки.
+    pub fn projectile_count(&self) -> usize {
+        self.world.query::<&Projectile>().iter().count()
+    }
+
+    /// Позиции снарядов: по ним видно, что они реально ЛЕТЯТ, а не стоят.
+    pub fn projectiles_xy(&self) -> Vec<(i32, i32)> {
+        self.world
+            .query::<(&Pos, &Projectile)>()
+            .iter()
+            .map(|(_, (p, _))| (p.x, p.y))
+            .collect()
+    }
+
     pub fn shots_xy(&self) -> Vec<(i32, i32)> {
         let mut out = Vec::new();
         for (_e, shot) in self.world.query::<&Shot>().iter() {
@@ -869,6 +1032,9 @@ impl Battle {
         self.tick += 1;
         self.spawn_due_waves()?;
         self.resolve_shots()?;
+        // Полёт РАНЕЕ созданных снарядов — до выстрела новых. Обратный порядок
+        // дал бы попадание в тик рождения, то есть мгновенный урон.
+        self.fly_projectiles()?;
         self.fire_intervals()?;
         self.move_hero();
         self.move_enemies();
@@ -878,6 +1044,7 @@ impl Battle {
             return Ok(());
         }
         self.collect_orbs()?;
+        self.check_choice_from_xp();
         self.check_choice_timer();
         self.check_clear()?;
         Ok(())
@@ -887,11 +1054,14 @@ impl Battle {
         let (hx, hy) = self.hero_pos();
         let mut total = 0i32;
         let mut names: Vec<String> = Vec::new();
-        for (_e, (tag, hp, pos, touch, from)) in
+        // Сначала собрать ударивших: внутри запроса нельзя менять мир.
+        let mut hitters: Vec<Entity> = Vec::new();
+        for (e, (tag, hp, pos, touch, from)) in
             self.world.query::<(&Tag, &Hp, &Pos, &Touch, &From)>().iter()
         {
             if hp.cur > 0
                 && touch.damage > 0
+                && touch.ready <= self.tick
                 && swept_touching(
                     hx,
                     hy,
@@ -904,6 +1074,14 @@ impl Battle {
             {
                 total += touch.damage;
                 names.push(tag.key.clone());
+                hitters.push(e);
+            }
+        }
+        // Кулдаун: без него враг бьёт КАЖДЫЙ тик — 60 ударов в секунду, и
+        // смерть наступает за треть секунды, до первого выбора улучшения.
+        for e in hitters {
+            if let Ok(mut t) = self.world.get::<&mut Touch>(e) {
+                t.ready = self.tick + t.every;
             }
         }
         if total == 0 {
@@ -925,6 +1103,120 @@ impl Battle {
             self.done = true;
             self.log.push("бой окончен: герой погиб".into());
             self.events.push(Ev::HeroDown);
+        }
+        Ok(())
+    }
+
+    /// Полёт снарядов: сдвинуть, проверить отрезок пути, при попадании — урон.
+    ///
+    /// Цель фиксируется на выстреле и не меняется: снаряд летит прямо. Если
+    /// цель ушла с траектории, снаряд пролетает мимо и умирает по ttl — это и
+    /// есть разница с мгновенным уроном, которую мы вводим.
+    fn fly_projectiles(&mut self) -> Result<(), PlayError> {
+        // Собираем всё до изменений: иначе запрос по миру во время despawn
+        // читает уже изменённое состояние.
+        struct Flying {
+            e: Entity,
+            ax: i32,
+            ay: i32,
+            dmg: i32,
+            dir_x: i32,
+            dir_y: i32,
+            rem_x: i64,
+            rem_y: i64,
+            ttl: u32,
+            speed: i32,
+        }
+        let mut flying: Vec<Flying> = Vec::new();
+        for (e, (pos, pr)) in self.world.query::<(&Pos, &Projectile)>().iter() {
+            flying.push(Flying {
+                e,
+                ax: pos.x,
+                ay: pos.y,
+                dmg: pr.damage,
+                dir_x: pr.dir_x_milli,
+                dir_y: pr.dir_y_milli,
+                rem_x: pr.rem_x,
+                rem_y: pr.rem_y,
+                ttl: pr.ttl,
+                speed: self.projectile_speed,
+            });
+        }
+        // Стабильный порядок: снаряд с меньшим адресом сущности бьёт первым.
+        // Порядок обхода hecs — не контракт, а детерминизм — контракт.
+        flying.sort_by_key(|f| f.e.to_bits().get());
+
+        for f in flying {
+            if f.ttl == 0 {
+                self.world.despawn(f.e).ok();
+                continue;
+            }
+            let (bx, rem_x) = advance(f.ax, f.rem_x, f.dir_x, f.speed);
+            let (by, rem_y) = advance(f.ay, f.rem_y, f.dir_y, f.speed);
+
+            // Первое попадание ВДОЛЬ пути, а не первое выданное запросом.
+            let mut best: Option<(u32, Entity)> = None;
+            // Радиус попадания = тело снаряда ПЛЮС тело цели: стрелять в
+            // точку нельзя, иначе снаряд проходит мимо врага радиусом 14
+            // при радиусе попадания 5 и «выстрел не наносит урона».
+            // Радиус цели берём из того же Look, что и рисунок.
+            let radius = (self.look.shot_radius + self.look.enemy_radius).max(1);
+            for (e, (pos, hp)) in self.world.query::<(&Pos, &Hp)>().iter() {
+                // Герой тоже в Pos+Hp и стоит ровно на дуле: без этой проверки
+                // снаряд бьёт СТРЕЛКА на первом тике (t=0) и не летит вовсе.
+                if e == f.e || e == self.hero || hp.cur <= 0 {
+                    continue;
+                }
+                if let Some(t) = hit_fraction_milli(f.ax, f.ay, bx, by, pos.x, pos.y, radius) {
+                    let better = match best {
+                        None => true,
+                        Some((bt, be)) => {
+                            t < bt || (t == bt && e.to_bits().get() < be.to_bits().get())
+                        }
+                    };
+                    if better {
+                        best = Some((t, e));
+                    }
+                }
+            }
+
+            match best {
+                Some((_, target)) => {
+                    if let Ok(mut hp) = self.world.get::<&mut Hp>(target) {
+                        hp.cur -= f.dmg;
+                        let after = hp.cur;
+                        drop(hp);
+                        let name = self.name_of(target);
+                        self.log.push(format!(
+                            "тик {}: снаряд попал в {name}, урон {}, hp {after}",
+                            self.tick, f.dmg
+                        ));
+                        self.events.push(Ev::Hit {
+                            spell: "снаряд".into(),
+                            target: name,
+                            damage: f.dmg,
+                            hp_after: after,
+                        });
+                    }
+                    self.world.despawn(f.e).ok();
+                }
+                None => {
+                    // Промах: живём дальше, если есть время.
+                    if f.ttl <= 1 {
+                        self.world.despawn(f.e).ok();
+                    } else {
+                        if let Ok(mut pos) = self.world.get::<&mut Pos>(f.e) {
+                            pos.x = bx;
+                            pos.y = by;
+                        }
+                        if let Ok(mut pr) = self.world.get::<&mut Projectile>(f.e) {
+                            pr.rem_x = rem_x;
+                            pr.rem_y = rem_y;
+                            pr.ttl -= 1;
+                        }
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -991,11 +1283,27 @@ impl Battle {
             };
             let effects = self.spells[idx].spell.effects.clone();
             let key = self.spells[idx].spell.key.clone();
-            for ef in &effects {
-                self.apply(target, ef, &key)?;
+            match self.spells[idx].spell.projectile {
+                Some(pdef) => {
+                    // Снаряд летит, урон будет при попадании. Направление —
+                    // на цель в момент выстрела, дальше прямо: цель может уйти.
+                    let damage: i32 = effects
+                        .iter()
+                        .filter(|e| e.kind == "damage")
+                        .map(|e| e.amount)
+                        .sum();
+                    if damage > 0 {
+                        self.spawn_projectile(target, damage, pdef)?;
+                    }
+                }
+                None => {
+                    for ef in &effects {
+                        self.apply(target, ef, &key)?;
+                    }
+                    self.emit_hit(target)?;
+                    self.apply_on_hit(target)?;
+                }
             }
-            self.emit_hit(target)?;
-            self.apply_on_hit(target)?;
         }
         Ok(())
     }
@@ -1062,7 +1370,14 @@ impl Battle {
             .map(|(e, (tag, _, pos))| (e, tag.key.clone(), pos.x, pos.y))
             .collect();
         for (e, key, x, y) in dead {
-            self.world.spawn((Pos { x, y }, Xp { value: 1 }));
+            // Опыт — данные врага: один слизень и один босс не могут давать
+            // поровну. Нет поля в контенте — 1, как было.
+            let xp_value = self
+                .enemies
+                .get(&key)
+                .map(|d| d.xp)
+                .unwrap_or(1);
+            self.world.spawn((Pos { x, y }, Xp { value: xp_value }));
             self.world.despawn(e).ok();
             self.log.push(format!("тик {}: убит {key}", self.tick));
             self.events.push(Ev::Kill { enemy: key });
@@ -1149,6 +1464,9 @@ impl Battle {
                 self.tick, self.level, self.xp
             ));
             self.events.push(Ev::LevelUp { level: self.level as u32, xp: self.xp });
+            // Каждая ступень — право на выбор. Раньше эффекты ступени
+            // применялись молча, и игрок не решал ничего.
+            self.pending_choices += 1;
         }
         Ok(())
     }
@@ -1189,9 +1507,28 @@ impl Battle {
     /// Отдельно от `check_clear`: там выбор привязан к пустому полю, а при
     /// непрерывных волнах поле не пустеет никогда — меню не открывалось
     /// вовсе (проверено примером choice_check: «не открылось за 200 тиков»).
+    /// Выбор по опыту. Таймер здесь НЕ второй источник: при непустой таблице
+    /// ступеней выбор приходит только за опыт, иначе игрок получал бы две
+    /// независимые прокачки (одну за убийства, другую за время).
+    fn check_choice_from_xp(&mut self) {
+        if self.pending || self.done || self.upgrades.is_empty() {
+            return;
+        }
+        if self.pending_choices == 0 {
+            return;
+        }
+        self.pending_choices -= 1;
+        self.open_choice();
+    }
+
+    /// Отладочный режим: выбор по таймеру. В обычном забеге не работает,
+    /// когда есть таблица ступеней — иначе он спорил бы с прокачкой за опыт.
     fn check_choice_timer(&mut self) {
         let every = self.limits.choice_every;
         if every == 0 || self.pending || self.done || self.upgrades.is_empty() {
+            return;
+        }
+        if !self.levels.is_empty() {
             return;
         }
         if self.tick % every != 0 {
@@ -1226,7 +1563,14 @@ impl Battle {
         // Если выбирать нечего — пул улучшений пуст, — предложение не
         // открывается вовсе, и бой обязан ехать дальше: иначе он молча стоит
         // на первой волне вечно.
-        if self.can_choose() && !self.upgrades.is_empty() {
+        // Выбор при пустом поле — третий, независимый источник. При
+        // прокачке за опыт он лишний: игрок получал бы меню после каждой
+        // волны, сколько бы ни убил. Оставляем только для контента без
+        // ступеней (отладочные фикстуры, старые моды).
+        if (self.levels.is_empty() || self.limits.choice_per_wave)
+            && self.can_choose()
+            && !self.upgrades.is_empty()
+        {
             self.open_choice();
             return Ok(());
         }
@@ -1292,8 +1636,12 @@ impl Battle {
             return Ok(());
         }
         // Пауза между порциями — тоже «между волнами»: при включённом правиле
-        // здесь открывается выбор, и один раз на паузу, а не каждый тик.
-        if !self.upgrades.is_empty() && self.can_choose() {
+        // здесь открывается выбор. При прокачке за опыт этот источник
+        // выключаем: иначе игрок получает меню за время, а не за убийства.
+        if (self.levels.is_empty() || self.limits.choice_per_wave)
+            && !self.upgrades.is_empty()
+            && self.can_choose()
+        {
             self.open_choice();
         }
         Ok(())
@@ -1409,7 +1757,11 @@ impl Battle {
                 let hp = Hp { cur: def.hp };
                 let mv = Move { base: def.speed, mul_milli: 1000, until: 0 };
                 let tag = Tag { key: def.key.clone() };
-                let touch = Touch { damage: def.damage };
+                let touch = Touch {
+                    damage: def.damage,
+                    every: def.contact_every.max(1),
+                    ready: 0,
+                };
                 let from = From { x: pos.x, y: pos.y };
                 let mind = Mind { brain: def.brain };
                 if let Some(hit) = on_hit.clone() {

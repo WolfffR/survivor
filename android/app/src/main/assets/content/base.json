@@ -13,29 +13,48 @@
       "id": "bolt",
       "trigger": {
         "kind": "interval",
-        "every": 30
+        "every": 24
       },
       "effects": [
         {
           "kind": "damage",
-          "amount": 30
+          "amount": 25
         }
-      ]
+      ],
+      "projectile": {
+        "speed": 12,
+        "ttl": 80
+      }
     }
   ],
   "enemies": [
     {
       "id": "slime",
-      "hp": 40,
-      "speed": 2
+      "hp": 25,
+      "speed": 2,
+      "damage": 2,
+      "contact_every": 75,
+      "xp": 2
     }
   ],
   "waves": [
     {
       "id": "w1",
       "at": 60,
-      "every": 45,
+      "every": 70,
       "bursts": 20,
+      "spawns": [
+        {
+          "enemy": "base:slime",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "id": "w2",
+      "at": 1500,
+      "every": 55,
+      "bursts": 25,
       "spawns": [
         {
           "enemy": "base:slime",
@@ -44,10 +63,10 @@
       ]
     },
     {
-      "id": "w2",
-      "at": 900,
-      "every": 60,
-      "bursts": 20,
+      "id": "w3",
+      "at": 3000,
+      "every": 45,
+      "bursts": 30,
       "spawns": [
         {
           "enemy": "base:slime",
@@ -56,26 +75,14 @@
       ]
     },
     {
-      "id": "w3",
-      "at": 2100,
-      "every": 45,
-      "bursts": 30,
-      "spawns": [
-        {
-          "enemy": "base:slime",
-          "count": 7
-        }
-      ]
-    },
-    {
       "id": "w4",
-      "at": 3900,
+      "at": 4800,
       "every": 40,
       "bursts": 40,
       "spawns": [
         {
           "enemy": "base:slime",
-          "count": 9
+          "count": 7
         }
       ]
     }
@@ -150,8 +157,8 @@
     }
   ],
   "hero": {
-    "hp": 100,
-    "speed": 6
+    "hp": 250,
+    "speed": 8
   },
   "look": {
     "bg": [
@@ -188,6 +195,70 @@
   "limits": {
     "camera_zoom": 1.0,
     "choice_per_wave": true,
-    "choice_every": 300
-  }
+    "choice_every": 300,
+    "spawn_inner": 500,
+    "spawn_outer": 700
+  },
+  "levels": [
+    {
+      "id": "l6",
+      "at": 6,
+      "effects": [
+        {
+          "kind": "add_damage",
+          "amount": 3
+        }
+      ]
+    },
+    {
+      "id": "l18",
+      "at": 18,
+      "effects": [
+        {
+          "kind": "add_hp",
+          "amount": 25
+        }
+      ]
+    },
+    {
+      "id": "l40",
+      "at": 40,
+      "effects": [
+        {
+          "kind": "add_damage",
+          "amount": 5
+        }
+      ]
+    },
+    {
+      "id": "l80",
+      "at": 80,
+      "effects": [
+        {
+          "kind": "add_shots",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "l150",
+      "at": 150,
+      "effects": [
+        {
+          "kind": "add_hp",
+          "amount": 40
+        }
+      ]
+    },
+    {
+      "id": "l260",
+      "at": 260,
+      "effects": [
+        {
+          "kind": "add_damage",
+          "amount": 8
+        }
+      ]
+    }
+  ]
 }

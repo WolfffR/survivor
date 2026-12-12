@@ -463,8 +463,15 @@ pub extern "C" fn survivor_draw(tick: u32, width: u32, height: u32) -> i32 {
         Some(b) => b,
         None => return 13,
     };
-    if battle.run(tick, None).is_err() {
-        return 6;
+    // Ошибка `run` — не повод не рисовать. Если бой ждёт выбора улучшения,
+    // он стоит на паузе сам (тик не растёт), и повторный вызов безопасен:
+    // кадр нужен под меню, иначе экран замирает в момент выбора — ровно то,
+    // что владелец называл зависанием.
+    if let Err(e) = battle.run(tick, None) {
+        if !battle.awaiting_choice() {
+            return 6;
+        }
+        eprintln!("[draw] tick={tick}: {e} — кадр рисуем, бой ждёт выбора");
     }
     let (hx, hy) = battle.hero_pos();
     let cam = Camera::new(hx, hy, battle.camera_zoom());
@@ -507,8 +514,15 @@ pub extern "C" fn survivor_render_rgb(
     // бой сам себя держит на паузе (run() возвращает Paused и тик не растёт),
     // поэтому повторный вызов безопасен. Раньше здесь возвращался код 6, кадр
     // не рисовался вовсе, и игра выглядела мёртвой (логи: tick 61).
-    if battle.run(tick, None).is_err() {
-        return 6;
+    // Ошибка `run` — не повод не рисовать. Если бой ждёт выбора улучшения,
+    // он стоит на паузе сам (тик не растёт), и повторный вызов безопасен:
+    // кадр нужен под меню, иначе экран замирает в момент выбора — ровно то,
+    // что владелец называл зависанием.
+    if let Err(e) = battle.run(tick, None) {
+        if !battle.awaiting_choice() {
+            return 6;
+        }
+        eprintln!("[draw] tick={tick}: {e} — кадр рисуем, бой ждёт выбора");
     }
     let (hx, hy) = battle.hero_pos();
     let cam = Camera::new(hx, hy, battle.camera_zoom());
@@ -805,8 +819,15 @@ pub extern "C" fn survivor_draw_rgb565(
         Some(b) => b,
         None => return 13,
     };
-    if battle.run(tick, None).is_err() {
-        return 6;
+    // Ошибка `run` — не повод не рисовать. Если бой ждёт выбора улучшения,
+    // он стоит на паузе сам (тик не растёт), и повторный вызов безопасен:
+    // кадр нужен под меню, иначе экран замирает в момент выбора — ровно то,
+    // что владелец называл зависанием.
+    if let Err(e) = battle.run(tick, None) {
+        if !battle.awaiting_choice() {
+            return 6;
+        }
+        eprintln!("[draw] tick={tick}: {e} — кадр рисуем, бой ждёт выбора");
     }
     let (hx, hy) = battle.hero_pos();
     let cam = Camera::new(hx, hy, battle.camera_zoom());

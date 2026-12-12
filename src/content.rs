@@ -207,6 +207,17 @@ pub struct Spell {
     pub file: String,
     pub trigger: Trigger,
     pub effects: Vec<EffectSpec>,
+    /// Летящий снаряд вместо мгновенного попадания. Нет поля — прежнее
+    /// поведение (урон в тот же тик), чтобы старые фикстуры не трогать.
+    pub projectile: Option<ProjectileDef>,
+}
+
+/// Параметры полёта. Скорость — в единицах ЗА ТИК (1 единица = 1 пиксель
+/// при camera_zoom 1.0), ttl — в тиках.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProjectileDef {
+    pub speed: i32,
+    pub ttl: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -217,6 +228,14 @@ pub struct EnemyDef {
     pub speed: i32,
     pub damage: i32,
     pub on_hit: Option<String>,
+    /// Как часто враг бьёт, коснувшись героя, в тиках. 1 — каждый тик
+    /// (прежнее поведение). 60 — раз в секунду.
+    ///
+    /// Без этого поля враг бьёт 60 раз в секунду: при уроне 3 и трёх врагах
+    /// рядом это 540 урона в секунду и смерть за треть секунды.
+    pub contact_every: u32,
+    /// Сколько опыта даёт убийство этого врага. Нет поля — 1 (как было).
+    pub xp: i32,
     /// Как этот враг ходит. Нет поля `brain` — `Chase`, прежнее поведение.
     pub brain: Brain,
 }
@@ -1131,9 +1150,42 @@ fn parse_spell(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<S
     Ok(Spell {
         trigger: parse_trigger(item, file, &key)?,
         effects: parse_effects(item, file, &key)?,
+        projectile: parse_projectile(item, file, &key)?,
         file: file.to_string(),
         key,
     })
+}
+
+/// Поле `projectile`: {speed > 0, ttl > 0}. Нет поля — снаряд мгновенный.
+///
+/// Скорость ноль или отрицательная — ошибка, которая НАЗЫВАЕТ поле: стоящий
+/// снаряд никогда не долетит, и это выглядело бы как «выстрел не работает».
+fn parse_projectile(
+    item: &Value,
+    file: &str,
+    key: &str,
+) -> Result<Option<ProjectileDef>, LoadError> {
+    let Some(raw) = item.get("projectile") else {
+        return Ok(None);
+    };
+    let speed = raw
+        .get("speed")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| err(file, key, "projectile без speed"))?;
+    if speed <= 0 {
+        return Err(err(file, key, "projectile.speed должен быть > 0"));
+    }
+    let ttl = raw
+        .get("ttl")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| err(file, key, "projectile без ttl"))?;
+    if ttl == 0 {
+        return Err(err(file, key, "projectile.ttl должен быть > 0"));
+    }
+    Ok(Some(ProjectileDef {
+        speed: speed as i32,
+        ttl: ttl as u32,
+    }))
 }
 
 /// Мозг врага из поля `brain`. Нет поля — прежняя ходьба.
@@ -1190,6 +1242,15 @@ fn parse_enemy(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<E
         speed,
         damage,
         on_hit,
+        // Нет поля — прежнее поведение: удар каждый тик. Игра задаёт своё
+        // значение в контенте, тесты контакта остаются как были.
+        contact_every: item
+            .get("contact_every")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32)
+            .unwrap_or(1)
+            .max(1),
+        xp: item.get("xp").and_then(|v| v.as_i64()).unwrap_or(1) as i32,
         brain,
     })
 }
