@@ -343,6 +343,28 @@ impl Battle {
         Ok(Status::Timeout)
     }
 
+    /// Номер текущего предложения. Растёт с каждым новым розыгрышем.
+    /// UI передаёт его обратно в choose: тап по старому меню не применится.
+    pub fn choice_serial(&self) -> u64 {
+        self.choice_index
+    }
+
+    /// Выбрать улучшение по ключу из ТЕКУЩЕГО предложения.
+    ///
+    /// `serial` — номер предложения, который UI получил вместе с вариантами.
+    /// Если предложение уже сменилось, тап отвергается: иначе запоздалое
+    /// нажатие применило бы улучшение к следующему меню, где такой ключ
+    /// мог случайно оказаться.
+    pub fn choose_at(&mut self, serial: u64, key: &str) -> Result<(), PlayError> {
+        if self.pending && serial != self.choice_index {
+            return Err(PlayError {
+                detail: "это предложение уже закрыто".into(),
+                key: key.into(),
+            });
+        }
+        self.choose(key)
+    }
+
     pub fn choose(&mut self, key: &str) -> Result<(), PlayError> {
         if !self.pending {
             return Err(PlayError { detail: "выбор сейчас не открыт".into(), key: key.into() });

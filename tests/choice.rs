@@ -198,3 +198,53 @@ fn offer_is_stable_across_a_restart_with_the_same_seed() {
     let second = open_choice(arena("restart-2", 777, 10, 3)).choice_options();
     assert_eq!(first, second);
 }
+
+
+#[test]
+fn the_serial_grows_with_each_offer() {
+    let mut b = open_choice(arena("serial", 33, 10, 2));
+    let s1 = b.choice_serial();
+    let pick = b.choice_options()[0].clone();
+    b.choose_at(s1, &pick).unwrap();
+
+    b.kill_all_for_tests();
+    for _ in 0..10 {
+        if b.awaiting_choice() {
+            break;
+        }
+        b.step_once().unwrap();
+    }
+    if b.awaiting_choice() {
+        assert!(b.choice_serial() > s1, "номер обязан расти: было {s1}, стало {}", b.choice_serial());
+    }
+}
+
+
+#[test]
+fn choose_at_refuses_any_serial_other_than_the_current_one() {
+    // Охрана номера проверяется напрямую: бой сам номер не подделывает,
+    // а UI может прислать и устаревший, и выдуманный.
+    let mut b = open_choice(arena("serial-guard", 41, 10, 3));
+    let current = b.choice_serial();
+    let pick = b.choice_options()[0].clone();
+    let bonus_before = b.bonus();
+
+    for wrong in [current + 1, current + 99, current.wrapping_sub(1)] {
+        if wrong == current {
+            continue;
+        }
+        let e = b
+            .choose_at(wrong, &pick)
+            .expect_err("чужой номер обязан отвергаться");
+        assert!(
+            format!("{e:?}").contains("закрыто"),
+            "номер {wrong} при текущем {current}: {e:?}"
+        );
+        assert_eq!(b.bonus(), bonus_before, "номер {wrong} не применил улучшение");
+        assert!(b.awaiting_choice(), "меню осталось открыто после отказа");
+    }
+
+    // а с верным номером — принимается
+    b.choose_at(current, &pick).expect("верный номер принимается");
+    assert_eq!(b.bonus(), bonus_before + 1, "улучшение применилось");
+}

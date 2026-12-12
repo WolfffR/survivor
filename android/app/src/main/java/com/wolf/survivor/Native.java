@@ -51,8 +51,18 @@ public final class Native {
     public static native int choose(String key);
 
     /**
-     * Состояние боя одним вызовом. out длиной минимум 6:
-     * [tick, heroHp, heroX, heroY, alive, pendingChoice].
+     * Предпочтительный способ выбора: вместе с номером предложения.
+     * Guard против запоздалого тапа: если меню уже сменилось, номер
+     * не совпадёт и выбор отвергнется, даже когда ключ есть и в новом меню.
+     *
+     * @param serial номер из state()[6] или из choiceOptions
+     * @return 0 успех; 9 нет боя; 11 меню закрыто, ключ не предложен или номер устарел
+     */
+    public static native int chooseAt(long serial, String key);
+
+    /**
+     * Состояние боя одним вызовом. out длиной минимум 7:
+     * [tick, heroHp, heroX, heroY, alive, pendingChoice, choiceSerial].
      *
      * @return 0 успех; 9 нет боя
      */

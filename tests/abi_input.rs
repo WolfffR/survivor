@@ -28,8 +28,8 @@ fn write_arena(dir: &std::path::Path, speed: i32) {
 }
 
 /// Состояние: [tick, hp, x, y, alive, pending]
-fn state() -> [i32; 6] {
-    let mut out = [0i32; 6];
+fn state() -> [i32; 7] {
+    let mut out = [0i32; 7];
     let code = survivor::ffi_state(&mut out);
     assert_eq!(code, 0, "состояние читается");
     out
@@ -164,6 +164,6 @@ fn input_without_an_open_battle_reports_its_own_code() {
     assert_eq!(survivor::ffi_set_move(1, 0), 9, "нет боя — код 9");
     let k = CString::new("core:sharp").unwrap();
     assert_eq!(survivor::ffi_choose(&k), 9, "нет боя — код 9");
-    let mut out = [0i32; 6];
+    let mut out = [0i32; 7];
     assert_eq!(survivor::ffi_state(&mut out), 9, "нет боя — код 9");
 }

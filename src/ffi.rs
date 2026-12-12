@@ -143,8 +143,34 @@ pub extern "C" fn survivor_set_move(dx: i32, dy: i32) -> i32 {
     }
 }
 
-/// Выбрать улучшение по ключу. 0 при успехе, 9 нет боя, 11 выбор не открыт
-/// или ключа нет в контенте.
+/// Выбрать улучшение по ключу из предложения с номером `serial`.
+/// Номер UI получает из survivor_choice_options / survivor_state.
+/// Ключ вне предложения и устаревший номер отвергаются.
+/// 0 при успехе, 9 нет боя, 11 выбор закрыт / ключ не предложен / номер устарел.
+#[no_mangle]
+pub extern "C" fn survivor_choose_at(
+    serial: u64,
+    key: *const std::os::raw::c_char,
+) -> i32 {
+    let k = match unsafe { cstr(key) } {
+        Some(k) => k,
+        None => return 2,
+    };
+    let mut g = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    match g.as_mut() {
+        Some(b) => match b.choose_at(serial, &k) {
+            Ok(()) => 0,
+            Err(_) => 11,
+        },
+        None => 9,
+    }
+}
+
+/// Выбрать улучшение по ключу без номера предложения.
+/// Оставлено для совместимости; предпочтителен survivor_choose_at.
 #[no_mangle]
 pub extern "C" fn survivor_choose(key: *const std::os::raw::c_char) -> i32 {
     let k = match unsafe { cstr(key) } {
@@ -164,12 +190,13 @@ pub extern "C" fn survivor_choose(key: *const std::os::raw::c_char) -> i32 {
     }
 }
 
-/// Состояние боя одним вызовом, чтобы Java не звала пять функций на кадр.
-/// out — массив минимум из 6 i32: tick, hero_hp, hero_x, hero_y, alive, pending.
+/// Состояние боя одним вызовом, чтобы Java не звала несколько функций на кадр.
+/// out — массив минимум из 7 i32:
+/// [tick, hero_hp, hero_x, hero_y, alive, pending, choice_serial].
 /// 0 при успехе, 9 если бой не открыт.
 #[no_mangle]
 pub extern "C" fn survivor_state(out: *mut i32, cap: u32) -> i32 {
-    if out.is_null() || cap < 6 {
+    if out.is_null() || cap < 7 {
         return 2;
     }
     let g = match BATTLE.lock() {
@@ -188,6 +215,8 @@ pub extern "C" fn survivor_state(out: *mut i32, cap: u32) -> i32 {
         *out.add(3) = hy;
         *out.add(4) = b.living_count() as i32;
         *out.add(5) = if b.awaiting_choice() { 1 } else { 0 };
+        // Номер предложения обрезан до i32: UI передаёт его назад как u64.
+        *out.add(6) = b.choice_serial() as i32;
     }
     0
 }
