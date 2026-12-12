@@ -31,6 +31,8 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     private Bitmap frame;
     private int[] pixels;
     private final Paint paint = new Paint();
+    private final Paint buttonPaint = new Paint();
+    private final Paint textPaint = new Paint();
 
     /** Накопленное игровое время: тик считается по сумме, а не по номеру кадра. */
     private long lastFrameNanos;
@@ -45,11 +47,19 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
 
     private volatile boolean paused;
 
+    /** Кнопка обновления: правый верхний угол, 120x120 dp-независимых пикселей. */
+    private static final int UPDATE_BTN = 140;
+    private boolean updateTapped;
+
     public GameView(Context context) {
         super(context);
         holder = getHolder();
         holder.addCallback(this);
         setFocusable(true);
+        textPaint.setColor(0xFFE0E0E0);
+        textPaint.setTextSize(30f);
+        textPaint.setAntiAlias(true);
+        buttonPaint.setAntiAlias(true);
     }
 
     @Override
@@ -121,6 +131,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
                     if (canvas != null) {
                         try {
                             canvas.drawBitmap(frame, 0, 0, paint);
+                            drawUpdateButton(canvas);
                         } finally {
                             holder.unlockCanvasAndPost(canvas);
                         }
@@ -150,6 +161,20 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     public boolean onTouchEvent(MotionEvent e) {
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                // Угол — кнопка обновления, а не стик: иначе тап по ней
+                // уводил бы героя вправо-вверх.
+                if (e.getX() > getWidth() - UPDATE_BTN && e.getY() < UPDATE_BTN) {
+                    checkUpdate();
+                    return true;
+                }
+                // fallthrough невозможен в switch: повторяем логику стика
+                if (!touchActive) {
+                    touchX = e.getX();
+                    touchY = e.getY();
+                    touchActive = true;
+                }
+                aimFrom(Math.round(e.getX() - touchX), Math.round(e.getY() - touchY));
+                return true;
             case MotionEvent.ACTION_MOVE:
                 if (!touchActive) {
                     touchX = e.getX();
@@ -175,6 +200,34 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         int ny = Math.abs(dy) < dead ? 0 : (dy > 0 ? 1 : -1);
         dirX = nx;
         dirY = ny;
+    }
+
+    /**
+     * Значок кнопки обновления в правом верхнем углу.
+     * Без него кнопку не найти: это полупрозрачный прямоугольник со стрелкой.
+     */
+    private void drawUpdateButton(Canvas canvas) {
+        float size = UPDATE_BTN;
+        float left = getWidth() - size;
+        buttonPaint.setColor(0x66000000);
+        canvas.drawRect(left, 0, getWidth(), size, buttonPaint);
+        buttonPaint.setColor(0xFFE0E0E0);
+        buttonPaint.setStyle(Paint.Style.STROKE);
+        buttonPaint.setStrokeWidth(4f);
+        // кольцо
+        canvas.drawCircle(left + size / 2, size / 2, size * 0.26f, buttonPaint);
+        buttonPaint.setStyle(Paint.Style.FILL);
+        // стрелка вниз внутри кольца
+        canvas.drawRect(left + size / 2 - 3, size / 2 - size * 0.22f,
+                left + size / 2 + 3, size / 2 + size * 0.10f, buttonPaint);
+        canvas.drawText("↓", left + size / 2 - 8, size / 2 + size * 0.16f, textPaint);
+    }
+
+    /** Тап по углу: проверить обновление. */
+    private void checkUpdate() {
+        if (getContext() instanceof MainActivity) {
+            ((MainActivity) getContext()).checkForUpdate(true);
+        }
     }
 
     void setPaused(boolean p) {

@@ -28,6 +28,9 @@ public class MainActivity extends Activity {
     private static final String TAG = "Survivor";
     private static final String CRASH_FILE = "survivor-crash.txt";
 
+    /** Обновления из GitHub. Кнопка — тап по правому верхнему углу экрана. */
+    private Updater updater;
+
     /** Куда писать: сначала внешний каталог приложения (доступен по кабелю). */
     static File crashFile(Context ctx) {
         File ext = ctx.getExternalFilesDir(null);
@@ -71,6 +74,7 @@ public class MainActivity extends Activity {
         Thread.setDefaultUncaughtExceptionHandler(
                 new CrashHandler(this, crashFile(this)));
 
+        updater = new Updater(this);
         try {
             // Сначала игра. Если что-то не так — отчёт вместо неё.
             if (startGame()) {
@@ -185,12 +189,23 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (updater != null) {
+            // Пользователь мог вернуться из настроек «неизвестные источники».
+            updater.retryPendingInstall();
+        }
         try {
             Native.focus(true);
             Native.setPaused(false);
             GameView gv = currentGameView();
             if (gv != null) gv.setPaused(false);
         } catch (Throwable ignored) {
+        }
+    }
+
+    /** Проверить обновление: зовётся кнопкой в углу и при старте. */
+    void checkForUpdate(boolean manual) {
+        if (updater != null) {
+            updater.checkInBackground(manual);
         }
     }
 

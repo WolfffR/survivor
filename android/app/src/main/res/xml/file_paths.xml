@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- APK обновления лежит в cache/update.apk; FileProvider отдаёт его
+         установщику как content:// — file:// на Android 7+ запрещён. -->
+    <cache-path name="updates" path="." />
+</paths>
