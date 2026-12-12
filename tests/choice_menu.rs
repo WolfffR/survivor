@@ -70,7 +70,7 @@ fn the_frame_is_drawn_while_a_choice_is_open() {
 
     // 1. Дойти до меню.
     let mut menu_tick = None;
-    for tick in 1..=200u32 {
+    for tick in 1..=500u32 {
         let code = draw(tick, &mut px);
         assert_eq!(code, 0, "кадр не нарисован на тике {tick} (код {code})");
         if menu().is_some() {
@@ -78,7 +78,7 @@ fn the_frame_is_drawn_while_a_choice_is_open() {
             break;
         }
     }
-    let menu_tick = menu_tick.expect("меню не открылось за 200 тиков");
+    let menu_tick = menu_tick.expect("меню не открылось за 500 тиков");
 
     // 2. ГЛАВНОЕ: пока меню открыто, кадры обязаны идти дальше.
     for tick in (menu_tick + 1)..=(menu_tick + 100) {
@@ -95,7 +95,7 @@ fn the_menu_arrives_as_one_snapshot_with_serial_and_labels() {
     open();
     let mut px = vec![0i32; 1080 * 2207];
     let mut found = None;
-    for tick in 1..=200u32 {
+    for tick in 1..=500u32 {
         draw(tick, &mut px);
         if let Some(m) = menu() {
             found = Some(m);
@@ -122,7 +122,7 @@ fn a_choice_applies_exactly_once_and_frames_continue() {
     let mut px = vec![0i32; 1080 * 2207];
     let mut serial = 0i64;
     let mut key = String::new();
-    for tick in 1..=200u32 {
+    for tick in 1..=500u32 {
         draw(tick, &mut px);
         if let Some((s, opts)) = menu() {
             serial = s;
@@ -164,7 +164,7 @@ fn a_late_tap_from_an_old_menu_is_refused() {
     let mut px = vec![0i32; 1080 * 2207];
     let mut first_serial = 0i64;
     let mut key = String::new();
-    for tick in 1..=200u32 {
+    for tick in 1..=500u32 {
         draw(tick, &mut px);
         if let Some((s, opts)) = menu() {
             first_serial = s;
@@ -195,7 +195,7 @@ fn a_small_buffer_is_refused_instead_of_returning_a_cut_menu() {
     // не то улучшение. Малый буфер обязан дать ОТРИЦАТЕЛЬНЫЙ ответ.
     open();
     let mut px = vec![0i32; 1080 * 2207];
-    for tick in 1..=200u32 {
+    for tick in 1..=500u32 {
         draw(tick, &mut px);
         if menu().is_some() {
             break;
@@ -212,5 +212,82 @@ fn a_small_buffer_is_refused_instead_of_returning_a_cut_menu() {
     assert!(
         (-code) as usize > 13,
         "отрицательный ответ обязан говорить нужный размер, а не просто «нет»"
+    );
+}
+
+#[test]
+fn enemies_spawn_inside_the_visible_ring() {
+    // Владелец: «враг только 1», «движения не видно». Причина: без seed в
+    // контенте спавн шёл в отладочную точку x = 80_000, а экран 1100 px.
+    // Враги существовали, шли к герою — и были за кадром всё время.
+    open();
+    let mut px = vec![0i32; 1080 * 2207];
+    let mut buf = vec![0i32; 2 * 256];
+    let mut far = 0;
+    let mut near = 0;
+    for tick in 1..=400u32 {
+        assert_eq!(draw(tick, &mut px), 0, "кадр не нарисован на тике {tick}");
+        let n = unsafe { survivor_debug_enemies(buf.as_mut_ptr(), 256) };
+        if n <= 1 {
+            continue;
+        }
+        // Первая пара — герой, дальше враги.
+        let (hx, hy) = (buf[0], buf[1]);
+        for i in 1..n as usize {
+            let (x, y) = (buf[i * 2], buf[i * 2 + 1]);
+            let dx = (x - hx) as i64;
+            let dy = (y - hy) as i64;
+            let d = ((dx * dx + dy * dy) as f64).sqrt();
+            if d > 3000.0 {
+                far += 1;
+            } else {
+                near += 1;
+            }
+        }
+    }
+    assert!(
+        near > 0,
+        "ни один враг не был ближе 3000 единиц к герою — они спавнятся за кадром"
+    );
+    assert!(
+        far * 10 < near.max(1),
+        "врагов далеко ({far}) больше, чем рядом ({near}): спавн вне кольца"
+    );
+}
+
+#[test]
+fn the_frame_has_grid_and_visible_objects() {
+    // «Фон чёрный, движения не видно»: сетка даёт ощущение движения, а
+    // объекты обязаны быть видны, а не точками в 1 пиксель.
+    open();
+    let (w, h) = (540u32, 1100u32);
+    let mut rgb = vec![0u8; (w * h * 3) as usize];
+    assert_eq!(
+        unsafe { survivor_render_rgb(rgb.as_mut_ptr(), rgb.len() as u32, 300, w, h) },
+        0
+    );
+    let bg = [rgb[0], rgb[1], rgb[2]];
+    // Сетка: должны быть пиксели, отличные от фона, но не яркие (она тусклая).
+    let mut grid_like = 0;
+    let mut bright = 0;
+    for p in rgb.chunks_exact(3) {
+        let is_bg = p[0] == bg[0] && p[1] == bg[1] && p[2] == bg[2];
+        if is_bg {
+            continue;
+        }
+        let sum = p[0] as u32 + p[1] as u32 + p[2] as u32;
+        if sum < 200 {
+            grid_like += 1;
+        } else {
+            bright += 1;
+        }
+    }
+    assert!(
+        grid_like > 5000,
+        "сетки нет: пикселей чуть светлее фона всего {grid_like}"
+    );
+    assert!(
+        bright > 400,
+        "объектов почти нет: ярких пикселей {bright} — герой и враги должны быть видны"
     );
 }

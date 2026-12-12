@@ -604,6 +604,41 @@ pub extern "C" fn survivor_draw_argb(
     0
 }
 
+/// Отладка: позиции врагов и героя в мировых координатах.
+/// Возвращает число записанных пар (x, y); out — массив i32 парами.
+#[no_mangle]
+pub extern "C" fn survivor_debug_enemies(out: *mut i32, cap: u32) -> i32 {
+    if out.is_null() || cap < 2 {
+        return -2;
+    }
+    let b = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return -8,
+    };
+    let battle = match b.as_ref() {
+        Some(x) => x,
+        None => return -13,
+    };
+    let (hx, hy) = battle.hero_pos();
+    let mut n = 0u32;
+    unsafe {
+        *out = hx;
+        *out.add(1) = hy;
+    }
+    n += 1;
+    for (_, ex, ey) in battle.enemies_xy() {
+        if n + 1 >= cap {
+            break;
+        }
+        unsafe {
+            *out.add(n as usize * 2) = ex;
+            *out.add(n as usize * 2 + 1) = ey;
+        }
+        n += 1;
+    }
+    n as i32
+}
+
 /// Меню выбора улучшений ОДНИМ снимком: serial, число вариантов и строки.
 ///
 /// Зачем снимок, а не отдельные опросы (Опус, оба): между «дай номер» и «дай

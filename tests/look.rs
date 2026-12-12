@@ -124,7 +124,7 @@ fn drawing_uses_the_look_from_content() {
     let b = arena(
         "draw",
         r#""look":{"bg":[0,0,0],"hero_color":[0,0,0],"enemy_color":[1,2,3],
-                   "enemy_radius":3,"hero_radius":2},"#,
+                   "enemy_radius":3,"hero_radius":2,"grid_step":0},"#,
     );
     let w = 200u32;
     let h = 200u32;

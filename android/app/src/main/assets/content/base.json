@@ -26,26 +26,56 @@
   "enemies": [
     {
       "id": "slime",
-      "hp": 30,
-      "speed": 1000
+      "hp": 40,
+      "speed": 2
     }
   ],
   "waves": [
     {
       "id": "w1",
+      "at": 60,
+      "every": 45,
+      "bursts": 20,
       "spawns": [
         {
           "enemy": "base:slime",
-          "count": 1
+          "count": 3
         }
       ]
     },
     {
       "id": "w2",
+      "at": 900,
+      "every": 60,
+      "bursts": 20,
       "spawns": [
         {
           "enemy": "base:slime",
-          "count": 1
+          "count": 5
+        }
+      ]
+    },
+    {
+      "id": "w3",
+      "at": 2100,
+      "every": 45,
+      "bursts": 30,
+      "spawns": [
+        {
+          "enemy": "base:slime",
+          "count": 7
+        }
+      ]
+    },
+    {
+      "id": "w4",
+      "at": 3900,
+      "every": 40,
+      "bursts": 40,
+      "spawns": [
+        {
+          "enemy": "base:slime",
+          "count": 9
         }
       ]
     }
@@ -121,6 +151,43 @@
   ],
   "hero": {
     "hp": 100,
-    "speed": 4000
+    "speed": 6
+  },
+  "look": {
+    "bg": [
+      12,
+      12,
+      16
+    ],
+    "grid_step": 64,
+    "grid_color": [
+      30,
+      30,
+      40
+    ],
+    "hero_color": [
+      80,
+      200,
+      255
+    ],
+    "enemy_color": [
+      230,
+      80,
+      70
+    ],
+    "shot_color": [
+      255,
+      210,
+      80
+    ],
+    "hero_radius": 16,
+    "enemy_radius": 14,
+    "shot_radius": 5,
+    "debug_spawn_x": 0
+  },
+  "limits": {
+    "camera_zoom": 1.0,
+    "choice_per_wave": true,
+    "choice_every": 300
   }
 }

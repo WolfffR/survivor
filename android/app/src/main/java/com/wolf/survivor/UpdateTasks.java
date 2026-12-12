@@ -13,12 +13,27 @@ final class CheckTask implements Runnable {
         this.updater = updater;
     }
 
+    /** versionCode установленного APK. */
+    private int appVersionCode() {
+        try {
+            android.content.pm.PackageInfo pi = updater.activity()
+                    .getPackageManager()
+                    .getPackageInfo(updater.activity().getPackageName(), 0);
+            return pi.versionCode;
+        } catch (Throwable e) {
+            return 0;
+        }
+    }
+
     @Override
     public void run() {
         try {
             updater.say("проверяю обновление…");
             Updater.Release r = updater.fetchLatest();
-            int current = Native.version();
+            // Версия ЭТОГО APK, а не Native.version(): там VERSION_CODE
+            // внутри Rust-библиотеки, он всегда 1. Из-за этого «новая версия»
+            // находилась всегда и приложение качало само себя по кругу.
+            int current = appVersionCode();
             if (r.versionCode <= current) {
                 updater.say("v" + current + " — последняя");
                 updater.setBusyDone();

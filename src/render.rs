@@ -224,6 +224,102 @@ impl Frame {
 
     /// Нарисовать в СУЩЕСТВУЮЩИЙ буфер, переиспользуя его память.
     /// Это путь для кадрового цикла: без выделения 7.4 МБ на кадр.
+    /// Вертикальная линия на всю высоту кадра.
+    /// Отдельно от `hline`, потому что шаг по памяти тут — строка, а не
+    /// пиксель: та же работа, но одним проходом по столбцу.
+    fn vline_full(&mut self, x: i32, color: [u8; 3]) {
+        if x < 0 || x >= self.width as i32 {
+            return;
+        }
+        let stride = (self.width * 3) as usize;
+        let mut at = x as usize * 3;
+        for _ in 0..self.height as usize {
+            if at + 2 < self.pixels.len() {
+                self.pixels[at] = color[0];
+                self.pixels[at + 1] = color[1];
+                self.pixels[at + 2] = color[2];
+            }
+            at += stride;
+        }
+    }
+
+    /// Сетка в мировых координатах.
+    ///
+    /// Зачем: фон был сплошным чёрным, и движение было не видно — герой стоит
+    /// в центре экрана, камера едет за ним, а на однотонном фоне это
+    /// неотличимо от неподвижности. Сетка привязана к МИРУ, а не к экрану:
+    /// она ползёт под героем и сразу показывает, что игра идёт.
+    ///
+    /// Клетка крупная (по умолчанию 512 мировых единиц — заметно больше
+    /// радиуса врага), чтобы не рябило и не стоило дорого.
+    fn grid(&mut self, cam: Camera, width: u32, height: u32, step: i32, color: [u8; 3]) {
+        if step == 0 {
+            return;
+        }
+        // Границы мира, попадающие в кадр: обратное преобразование экрана.
+        let half_w = (width as f32 / 2.0) / cam.scale;
+        let half_h = (height as f32 / 2.0) / cam.scale;
+
+        // ШАГ ПЕРЕСЧИТЫВАЕТСЯ ПОД МАСШТАБ.
+        // Мир тут огромный: при scale 0.0008 в кадр влезает 1.25 млн единиц,
+        // и шаг 512 давал 4000 линий — экран заливался сплошным цветом сетки
+        // (и выглядел «серым фоном без сетки»). Нужно ~10 клеток на экран:
+        // берём шаг как степень двойки, ближайшую к ширине кадра в мировых
+        // единицах, делённой на желаемое число клеток. Степень двойки — чтобы
+        // линии не «дрожали» при движении камеры.
+        let want_cells = 8.0f32;
+        let raw = (width as f32 / cam.scale) / want_cells;
+        let mut step = 1i32;
+        if raw.is_finite() && raw > 1.0 {
+            let mut v = 1i32;
+            while (v as f32) * 2.0 <= raw && v < i32::MAX / 2 {
+                v *= 2;
+            }
+            step = v;
+        }
+        if step <= 0 {
+            return;
+        }
+
+        let left = (cam.cx as f32 - half_w) as i32;
+        let right = (cam.cx as f32 + half_w) as i32;
+        let top = (cam.cy as f32 - half_h) as i32;
+        let bottom = (cam.cy as f32 + half_h) as i32;
+
+        // Страховка: если масштаб неожиданно дал слишком плотную сетку —
+        // не рисуем вовсе. Лучше чистый фон, чем залитый цветом линий.
+        let est_v = ((right as i64 - left as i64) / step as i64) + 2;
+        let est_h = ((bottom as i64 - top as i64) / step as i64) + 2;
+        if est_v > 200 || est_h > 400 {
+            return;
+        }
+
+        let mut n_v = 0;
+        let mut n_h = 0;
+        // Вертикальные линии: x, кратный step.
+        let mut wx = (left / step) * step;
+        while wx <= right {
+            let (sx, _) = cam.to_screen(wx, 0, width, height);
+            self.vline_full(sx, color);
+            n_v += 1;
+            wx += step;
+        }
+        // Горизонтальные линии: y, кратный step.
+        let mut wy = (top / step) * step;
+        while wy <= bottom {
+            let (_, sy) = cam.to_screen(0, wy, width, height);
+            self.hline(sy, 0, width as i32 - 1, color);
+            n_h += 1;
+            wy += step;
+        }
+        if std::env::var("GRID_DEBUG").is_ok() {
+            eprintln!(
+                "grid: step={step} scale={} world[{left}..{right}]x[{top}..{bottom}] линий {n_v}+{n_h}",
+                cam.scale
+            );
+        }
+    }
+
     pub fn draw_into(
         &mut self,
         battle: &crate::sim::Battle,
@@ -236,6 +332,8 @@ impl Frame {
         // На столкновения это не влияет — они считаются в мировых единицах.
         let look = battle.look();
         self.reuse_with_bg(width, height, look.bg);
+        // Сетка ДО объектов: она фон, а не поверхность.
+        self.grid(cam, width, height, look.grid_step, look.grid_color);
         let (hx, hy) = battle.hero_pos();
         let (hpx, hpy) = cam.to_screen(hx, hy, width, height);
         self.disc(hpx, hpy, look.hero_radius, look.hero_color);

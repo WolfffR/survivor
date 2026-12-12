@@ -878,6 +878,7 @@ impl Battle {
             return Ok(());
         }
         self.collect_orbs()?;
+        self.check_choice_timer();
         self.check_clear()?;
         Ok(())
     }
@@ -1183,6 +1184,22 @@ impl Battle {
         Ok(())
     }
 
+    /// Предложение улучшения по ТАЙМЕРУ.
+    ///
+    /// Отдельно от `check_clear`: там выбор привязан к пустому полю, а при
+    /// непрерывных волнах поле не пустеет никогда — меню не открывалось
+    /// вовсе (проверено примером choice_check: «не открылось за 200 тиков»).
+    fn check_choice_timer(&mut self) {
+        let every = self.limits.choice_every;
+        if every == 0 || self.pending || self.done || self.upgrades.is_empty() {
+            return;
+        }
+        if self.tick % every != 0 {
+            return;
+        }
+        self.open_choice();
+    }
+
     fn check_clear(&mut self) -> Result<(), PlayError> {
         if self.pending || self.done {
             return Ok(());
@@ -1351,8 +1368,26 @@ impl Battle {
                 // Сид не задан — фиксированная раскладка (удобно для тестов и отладки).
                 // Сид задан — позиция из потока спавна: одинаковый сид даёт одинаковые
                 // точки, разные сиды — разные.
-                let pos = if self.seed == 0 {
-                    Pos { x: 80_000, y: n * 5_000 }
+                let pos = if self.seed == 0 && self.look.debug_spawn_x != 0 {
+                    // Детерминированная точка из ДАННЫХ: так тесты контакта
+                    // ставят врага ровно там, где им нужно. Игра это не задаёт.
+                    Pos { x: self.look.debug_spawn_x, y: n * 5_000 }
+                } else if self.seed == 0 {
+                    // Без сида, но и без отладочной точки — кольцо вокруг
+                    // героя, угол детерминированный. Раньше здесь стояла
+                    // зашитая x=80_000: враги существовали, шли к герою и
+                    // были за кадром всё время («враг только 1»).
+                    let radius = if self.limits.spawn_outer > self.limits.spawn_inner {
+                        self.limits.spawn_inner
+                            + (n % 32) * (self.limits.spawn_outer - self.limits.spawn_inner) / 32
+                    } else {
+                        self.limits.spawn_inner
+                    };
+                    let a = (n as f32) * 0.618_f32;
+                    Pos {
+                        x: (radius as f32 * a.cos()) as i32,
+                        y: (radius as f32 * a.sin()) as i32,
+                    }
                 } else {
                     let angle =
                         spawn_rng.range(0, 3600) as f32 * 0.1 * std::f32::consts::PI / 180.0;

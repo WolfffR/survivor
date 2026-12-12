@@ -37,7 +37,7 @@ fn main() {
 
     let mut px = vec![0i32; 1080 * 2207];
     let mut opened_at = None;
-    for tick in 1..=200u32 {
+    for tick in 1..=400u32 {
         let code = unsafe { survivor_draw_argb(px.as_mut_ptr(), (1080 * 2207) as u32, tick, 1080, 2207) };
         if code != 0 {
             println!("drawArgb(tick={tick}) = {code}  <-- КАДРА НЕТ");
@@ -59,11 +59,11 @@ fn main() {
     }
 
     match opened_at {
-        None => println!("\nМЕНЮ НЕ ОТКРЫЛОСЬ ЗА 200 ТИКОВ — это баг"),
+        None => println!("\nМЕНЮ НЕ ОТКРЫЛОСЬ ЗА 400 ТИКОВ — это баг"),
         Some(t) => {
             // После выбора кадры обязаны идти дальше.
             let mut ok = 0;
-            for tick in (t + 1)..=(t + 100) {
+            for tick in (t + 1)..=(t + 120) {
                 let code = unsafe { survivor_draw_argb(px.as_mut_ptr(), (1080 * 2207) as u32, tick, 1080, 2207) };
                 if code == 0 {
                     ok += 1;
@@ -76,7 +76,7 @@ fn main() {
                     ok += 1;
                 }
             }
-            println!("после выбора кадров: {ok} из 100");
+            println!("после выбора кадров: {ok} из 120");
         }
     }
 }

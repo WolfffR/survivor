@@ -43,6 +43,11 @@ final class Updater {
         this.activity = activity;
     }
 
+    /** Нужен задачам, чтобы узнать версию установленного APK. */
+    Activity activity() {
+        return activity;
+    }
+
     /** Так экран игры узнаёт, что показать. */
     interface Status {
         void onStatus(String text);
