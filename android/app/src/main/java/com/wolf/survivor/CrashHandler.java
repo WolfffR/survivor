@@ -27,6 +27,13 @@ final class CrashHandler implements Thread.UncaughtExceptionHandler {
                 + CrashLog.stack(e);
         CrashLog.write(file, text);
         Log.e("Survivor", "uncaught in " + thread.getName(), e);
+        // Стек на сервер ДО выхода: файл на телефоне владелец не пришлёт,
+        // а без стека причина падения остаётся неизвестной.
+        try {
+            Diag.add("ПАДЕНИЕ в потоке " + thread.getName());
+            Diag.sendHang(thread, "необработанное исключение");
+        } catch (Throwable ignored) {
+        }
         try {
             activity.show(text);
         } catch (Throwable ignored) {

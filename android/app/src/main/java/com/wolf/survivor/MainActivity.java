@@ -68,6 +68,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Журнал — первым: если дальше что-то упадёт, падение попадёт в него.
+        Diag.init(this);
+        Diag.add("onCreate");
 
         // Перехват поздних падений: обработчик в отдельном классе, без
         // анонимных классов — d8 в этой сборке на них падает.
@@ -177,6 +180,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        Diag.add("onPause");
+        Diag.flush();
         try {
             Native.setPaused(true);
             Native.focus(false);
@@ -189,6 +194,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        Diag.add("onResume");
         if (updater != null) {
             // Пользователь мог вернуться из настроек «неизвестные источники».
             updater.retryPendingInstall();

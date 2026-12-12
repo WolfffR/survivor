@@ -1,5 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Только HTTPS: обновления идут с github.com, HTTP не нужен. -->
+<!--
+  HTTPS обязателен для интернета, но журнал уходит на свой сервер по HTTP:
+  сертификата на IP нет, а логи нужны сейчас.
+
+  Разрешение точечное: только этот IP. Всё остальное, включая github.com
+  для обновлений, по-прежнему требует HTTPS.
+-->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">70.34.209.113</domain>
+    </domain-config>
 </network-security-config>

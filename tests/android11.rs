@@ -385,3 +385,109 @@ fn the_build_repacks_a_fresh_library() {
         "build_apk.sh не пересобирает Rust при устаревшей .so"
     );
 }
+
+#[test]
+fn the_app_reports_its_own_state_to_the_log_sink() {
+    // Без логов с устройства правки идут вслепую: «зависло» без указания,
+    // жив ли поток. Журнал обязан существовать и быть подключён к
+    // жизненному циклу, иначе канал есть, а данных нет.
+    let gv = read("android/app/src/main/java/com/wolf/survivor/GameView.java");
+    for ev in ["surfaceCreated", "surfaceDestroyed", "surfaceChanged"] {
+        assert!(
+            gv.contains(&format!("Diag.add(\"{ev}")),
+            "жизненный цикл {ev} не журналируется — причина зависания будет невидима"
+        );
+    }
+    let ma = read("android/app/src/main/java/com/wolf/survivor/MainActivity.java");
+    assert!(ma.contains("Diag.init(this)"), "журнал не инициализируется");
+    assert!(
+        ma.contains("Diag.flush()"),
+        "журнал не отправляется при уходе в фон — логи останутся на телефоне"
+    );
+    let ch = read("android/app/src/main/java/com/wolf/survivor/CrashHandler.java");
+    assert!(
+        ch.contains("Diag.sendHang"),
+        "стек падения не отправляется: причина падения останется неизвестной"
+    );
+}
+
+#[test]
+fn a_stalled_game_loop_is_detected_by_a_watchdog() {
+    // Сторож — то, что отличает «игра зависла» от «игра тормозит».
+    // Он обязан снимать стек игрового потока и не зависеть от самого цикла.
+    let w = read("android/app/src/main/java/com/wolf/survivor/Watchdog.java");
+    assert!(w.contains("STALL_MS"), "нет порога зависания");
+    // Стек снимает Diag.sendHang (сторож только зовёт его), поэтому
+    // проверяем и сторож, и журнал: главное — стек вообще снимается.
+    let diag = read("android/app/src/main/java/com/wolf/survivor/Diag.java");
+    assert!(
+        w.contains("sendHang") && diag.contains("getStackTrace"),
+        "стек игрового потока не снимается: причина зависания будет неизвестна"
+    );
+    assert!(
+        diag.contains("getAllStackTraces"),
+        "нет дампа всех потоков: не видно, кто держит блокировку"
+    );
+    assert!(
+        w.contains("isPaused()"),
+        "сторож не учитывает паузу — будет слать ложные зависания"
+    );
+    assert!(
+        w.contains("lastSentMs") && w.contains("10_000"),
+        "нет ограничения частоты: зависание зальёт приёмник"
+    );
+    // Сторож не должен трогать игровые объекты: он читает только геттеры.
+    assert!(
+        !w.contains("lockCanvas") && !w.contains("Native."),
+        "сторож трогает игровые объекты: сам может стать причиной зависания"
+    );
+    let gv = read("android/app/src/main/java/com/wolf/survivor/GameView.java");
+    assert!(
+        gv.contains("startWatchdog()"),
+        "сторож не запускается вместе с циклом"
+    );
+    assert!(
+        gv.contains("lastFrameAtMs = System.currentTimeMillis();"),
+        "нет отметки последнего кадра — сторожу нечего мерить"
+    );
+}
+
+#[test]
+fn the_log_sink_accepts_http_only_for_its_own_host() {
+    // Приёмник работает по HTTP (сертификата на IP нет). Если cleartext
+    // запрещён глобально, запросы молча падают и логов не будет вовсе.
+    let cfg = read("android/app/src/main/res/xml/network_security_config.xml");
+    assert!(
+        cfg.contains("cleartextTrafficPermitted=\"true\""),
+        "HTTP не разрешён ни для кого: журнал не уйдёт"
+    );
+    assert!(
+        cfg.contains("70.34.209.113"),
+        "разрешён cleartext не для приёмника, а для всего подряд"
+    );
+    // Остальное обязано остаться HTTPS: обновления идут с github.
+    assert!(
+        cfg.contains("base-config cleartextTrafficPermitted=\"false\""),
+        "cleartext разрешён глобально — обновления и весь трафик потеряли защиту"
+    );
+}
+
+#[test]
+fn the_log_sink_does_not_trust_the_request_path() {
+    // Приёмник смотрит в интернет. Имя файла собирается из заголовков,
+    // поэтому оно обязано фильтроваться: иначе запрос запишет файл куда
+    // угодно (../../ и подобное).
+    let sink = read("tools/log_sink.py");
+    assert!(
+        sink.contains("SAFE = re.compile") || sink.contains("def safe("),
+        "имя файла из заголовков не фильтруется — запись за пределы каталога"
+    );
+    assert!(
+        sink.contains("MAX_BODY"),
+        "нет ограничения размера тела: приёмник можно залить"
+    );
+    assert!(
+        sink.contains("LOGDIR"),
+        "нет выделенного каталога логов"
+    );
+}

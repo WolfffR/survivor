@@ -51,6 +51,16 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     private boolean touchActive;
 
     private volatile boolean paused;
+
+    /** Когда был последний удачный кадр — по этому сторож видит зависание. */
+    private volatile long lastFrameAtMs = System.currentTimeMillis();
+    private volatile Watchdog watchdog;
+
+    long lastFrameAtMs() { return lastFrameAtMs; }
+    boolean isRunning() { return running; }
+    boolean isPaused() { return paused; }
+    int currentTick() { return targetTick; }
+    Thread gameThread() { synchronized (loopLock) { return thread; } }
     /** Один поток на Surface: без этого два цикла дерутся за lockCanvas. */
     private final Object loopLock = new Object();
 
@@ -92,12 +102,24 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         // смерти старого потока, потом запускать новый.
         stopLoop();
         Log.i(TAG, "surfaceCreated: запускаю цикл");
+        Diag.add("surfaceCreated");
         synchronized (loopLock) {
             running = true;
             thread = new Thread(this, "survivor-loop");
             thread.setPriority(Thread.NORM_PRIORITY + 1);
             thread.start();
         }
+        startWatchdog();
+    }
+
+    /** Сторож живёт, пока жива поверхность: он ловит зависание цикла. */
+    private void startWatchdog() {
+        if (watchdog != null) return;
+        Watchdog w = new Watchdog(this);
+        Thread t = new Thread(w, "survivor-watchdog");
+        t.setDaemon(true);
+        t.start();
+        watchdog = w;
     }
 
     /**
@@ -141,6 +163,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         try {
             target = new FrameTarget(w, hgt);
             Log.i(TAG, "кадр " + w + "x" + hgt);
+            Diag.add("surfaceChanged " + w + "x" + hgt);
         } catch (Throwable e) {
             // Не хватило памяти на 1080x2400 — не роняемся, живём без кадра.
             Log.e(TAG, "не создал кадр " + w + "x" + hgt, e);
@@ -150,6 +173,10 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     @Override
     public void surfaceDestroyed(SurfaceHolder h) {
         Log.i(TAG, "surfaceDestroyed: останавливаю цикл");
+        Diag.add("surfaceDestroyed");
+        Watchdog w = watchdog;
+        watchdog = null;
+        if (w != null) w.stop();
         stopLoop();
         Log.i(TAG, "surfaceDestroyed: цикл остановлен, поток=" + (thread == null ? "нет" : "жив"));
         Native.setMove(0, 0);
@@ -158,6 +185,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     @Override
     public void run() {
         lastFrameNanos = System.nanoTime();
+        Diag.add("цикл запущен");
         while (running) {
             if (paused) {
                 sleepQuiet(50);
@@ -184,6 +212,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
                 // дальше рисовать нельзя: останавливаемся и говорим причину.
                 // Опус: «не заменяй молчаливый break бесконечным continue».
                 if (tickErrors >= 3) {
+                    Diag.add("ошибка тика подряд: " + tickCode);
                     failLoop("сбой тика " + tickCode + " — перезапусти игру");
                     return;
                 }
@@ -223,6 +252,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
      */
     private void failLoop(final String why) {
         Log.e(TAG, "цикл остановлен: " + why);
+        Diag.add("ЦИКЛ ОСТАНОВЛЕН: " + why);
         running = false;
         failed = true;
         setVersionText(why);
@@ -261,6 +291,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
             thread.start();
         }
         Log.i(TAG, "игра поднята заново после сбоя");
+        Diag.add("перезапуск после сбоя");
     }
 
     /**
