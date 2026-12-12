@@ -27,7 +27,7 @@ fn main() {
     println!("пикселей: {px}, массив: {} байт", px * 4);
 
     let mut out = vec![0i32; px];
-    for tick in [1u32, 2, 5, 30] {
+    for tick in [1u32, 30, 55, 58, 59, 60, 61, 62, 63, 65, 70, 100, 200, 400] {
         let code = unsafe { survivor_draw_argb(out.as_mut_ptr(), px as u32, tick, w, h) };
         println!("drawArgb(tick={tick}) = {code}");
         if code != 0 {
@@ -37,6 +37,10 @@ fn main() {
 
     let nonzero = out.iter().filter(|v| **v != 0).count();
     println!("непустых пикселей: {nonzero} из {px}");
+    let mut st = [0i32; 8];
+    let sc = unsafe { survivor_state(st.as_mut_ptr(), 8) };
+    println!("state код={sc} тик={} hp={} врагов={} ждёт_выбора={} номер={}",
+        st[0], st[1], st[4], st[5], st[6]);
     println!(
         "первые 8: {:08x} {:08x} {:08x} {:08x}",
         out[0], out[1], out[2], out[3]

@@ -114,8 +114,18 @@ pub extern "C" fn survivor_render_frame(
         Some(b) => b,
         None => return 8,
     };
-    if battle.run(tick, None).is_err() {
-        return 6;
+    // Бой мог ОСТАНОВИТЬСЯ на выборе улучшения — это НЕ ошибка отрисовки.
+    // run() сам держит бой на паузе, поэтому повторный вызов безопасен, а
+    // кадр обязан быть нарисован: иначе игра выглядит мёртвой (логи: tick 61).
+    // Откат тика назад НЕ делаем (Опус): бой и так стоит, а откат путает
+    // счётчик и время.
+    match battle.run(tick, None) {
+        Ok(_) => {}
+        Err(_) => {
+            if !battle.awaiting_choice() {
+                return 6;
+            }
+        }
     }
     let (hx, hy) = battle.hero_pos();
     let cam = Camera::new(hx, hy, battle.camera_zoom());
@@ -493,6 +503,10 @@ pub extern "C" fn survivor_render_rgb(
         Some(b) => b,
         None => return 13,
     };
+    // Бой мог ОСТАНОВИТЬСЯ на выборе улучшения. Это не ошибка отрисовки:
+    // бой сам себя держит на паузе (run() возвращает Paused и тик не растёт),
+    // поэтому повторный вызов безопасен. Раньше здесь возвращался код 6, кадр
+    // не рисовался вовсе, и игра выглядела мёртвой (логи: tick 61).
     if battle.run(tick, None).is_err() {
         return 6;
     }
@@ -551,8 +565,18 @@ pub extern "C" fn survivor_draw_argb(
         Some(b) => b,
         None => return 13,
     };
-    if battle.run(tick, None).is_err() {
-        return 6;
+    // Бой мог ОСТАНОВИТЬСЯ на выборе улучшения — это НЕ ошибка отрисовки.
+    // run() сам держит бой на паузе, поэтому повторный вызов безопасен, а
+    // кадр обязан быть нарисован: иначе игра выглядит мёртвой (логи: tick 61).
+    // Откат тика назад НЕ делаем (Опус): бой и так стоит, а откат путает
+    // счётчик и время.
+    match battle.run(tick, None) {
+        Ok(_) => {}
+        Err(_) => {
+            if !battle.awaiting_choice() {
+                return 6;
+            }
+        }
     }
     let (hx, hy) = battle.hero_pos();
     let cam = Camera::new(hx, hy, battle.camera_zoom());
@@ -578,6 +602,67 @@ pub extern "C" fn survivor_draw_argb(
         }
     }
     0
+}
+
+/// Меню выбора улучшений ОДНИМ снимком: serial, число вариантов и строки.
+///
+/// Зачем снимок, а не отдельные опросы (Опус, оба): между «дай номер» и «дай
+/// список» предложение может смениться, и UI покажет варианты от одного меню
+/// с номером от другого. Тап применится не туда.
+///
+/// Формат: [serial:i64][count:i32][key1]\0[label1]\0[key2]\0[label2]\0...
+/// Возвращает число записанных байт, 0 — выбора нет, отрицательное — мало
+/// места (UI пересоздаёт буфер). Ключ нужен для команды, подпись — на экран.
+#[no_mangle]
+pub extern "C" fn survivor_choice_menu(buf: *mut std::os::raw::c_char, cap: u32) -> i32 {
+    if buf.is_null() || cap < 12 {
+        return -12;
+    }
+    let b = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return -8,
+    };
+    let battle = match b.as_ref() {
+        Some(x) => x,
+        None => return -13,
+    };
+    if !battle.awaiting_choice() {
+        return 0;
+    }
+    let options = battle.choice_options();
+    if options.is_empty() {
+        return 0;
+    }
+    let serial = battle.choice_serial();
+    let count = options.len() as i32;
+
+    // Сначала считаем нужный размер: частичная выдача опаснее отказа,
+    // потому что UI покажет обрезанное меню и применит не то.
+    let mut need = 12usize;
+    for k in &options {
+        need += k.len() + 1;
+        need += battle.choice_label(k).len() + 1;
+    }
+    if (cap as usize) < need {
+        return -(need as i32);
+    }
+
+    unsafe {
+        let p = buf as *mut u8;
+        std::ptr::copy_nonoverlapping(serial.to_le_bytes().as_ptr(), p, 8);
+        std::ptr::copy_nonoverlapping(count.to_le_bytes().as_ptr(), p.add(8), 4);
+        let mut at = 12usize;
+        for k in &options {
+            for part in [k.as_str(), battle.choice_label(k).as_str()] {
+                let bytes = part.as_bytes();
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), p.add(at), bytes.len());
+                at += bytes.len();
+                *p.add(at) = 0;
+                at += 1;
+            }
+        }
+        need as i32
+    }
 }
 
 /// Указатель на внутренний буфер последнего кадра — без копирования.

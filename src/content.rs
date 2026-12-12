@@ -140,6 +140,39 @@ pub struct EffectSpec {
     pub ticks: i32,
 }
 
+impl EffectSpec {
+    /// Подпись эффекта для экрана выбора: «урон +5», «скорость x1.2».
+    ///
+    /// Нужна потому, что ключ `mod:id` показывать игроку нельзя, а отдельного
+    /// поля-названия в контенте нет. Собираем из того, что реально меняется.
+    pub fn describe(&self) -> String {
+        let mut out = String::new();
+        // Вид эффекта приходит данными, поэтому переводим известные имена,
+        // а незнакомые показываем как есть — новый мод не останется без строки.
+        let human = match self.kind.as_str() {
+            "damage" | "bolt_damage" => "урон",
+            "speed" | "move_speed" => "скорость",
+            "hp" | "max_hp" => "здоровье",
+            "radius" | "shot_radius" => "размер",
+            "interval" | "fire_interval" => "темп",
+            "count" | "shots" => "снаряды",
+            other => other,
+        };
+        out.push_str(human);
+        if self.amount != 0 {
+            out.push_str(if self.amount > 0 { " +" } else { " " });
+            out.push_str(&self.amount.to_string());
+        }
+        if self.factor_milli != 0 && self.factor_milli != 1000 {
+            out.push_str(&format!(" x{:.2}", self.factor_milli as f64 / 1000.0));
+        }
+        if self.ticks > 0 {
+            out.push_str(&format!(" на {} тик.", self.ticks));
+        }
+        out
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Trigger {
     Interval { every: u32 },

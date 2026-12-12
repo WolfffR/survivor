@@ -285,6 +285,34 @@ pub extern "system" fn Java_com_wolf_survivor_Native_reason(
 /// Рисует кадр и отдаёт ARGB — рисование и копирование под одной
 /// блокировкой в Rust. Заменяет пару framePtr+rgbToArgb, где указатель
 /// читался после снятия блокировки (use-after-free при смене размера).
+/// Снимок меню выбора: serial, число вариантов, пары ключ/подпись.
+/// Один вызов, чтобы номер и список были из ОДНОГО меню (Опус).
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_choiceMenu(
+    env: *mut JNIEnv,
+    _class: jclass,
+    arr: jbyteArray,
+) -> jint {
+    unsafe {
+        if env.is_null() || arr.is_null() {
+            return -2;
+        }
+        let cap = ((**env).v1_1.GetArrayLength)(env, arr) as u32;
+        if cap < 12 {
+            return -12;
+        }
+        let mut is_copy: jboolean = JNI_FALSE;
+        let buf = ((**env).v1_1.GetByteArrayElements)(env, arr, &mut is_copy);
+        if buf.is_null() {
+            return -2;
+        }
+        let code = crate::ffi::survivor_choice_menu(buf as *mut std::os::raw::c_char, cap);
+        // 0 — записать изменения обратно в массив Java.
+        ((**env).v1_1.ReleaseByteArrayElements)(env, arr, buf, 0);
+        code as jint
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_wolf_survivor_Native_drawArgb(
     env: *mut JNIEnv,

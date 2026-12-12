@@ -140,6 +140,13 @@ public final class Native {
      */
     public static native int drawArgb(int[] out, int tick, int width, int height);
 
+    /**
+     * Снимок меню выбора: serial, число вариантов и пары ключ/подпись.
+     * Один вызов — чтобы номер и список были из одного розыгрыша.
+     * Возвращает длину данных, 0 — выбора нет, отрицательное — мало места.
+     */
+    public static native int choiceMenu(byte[] buf);
+
     public static native int rgbToArgb(long ptr, int[] out, int count);
 
     /**

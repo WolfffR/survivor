@@ -70,6 +70,10 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     /** Последний код отказа отрисовки: логируем смену, а не каждый кадр. */
     private int lastDrawCode;
     private boolean firstFrameLogged;
+    /** Меню выбора: снимок, показанный на экране. */
+    private volatile ChoiceMenu menu = ChoiceMenu.empty();
+    private final ChoiceOverlay overlay = new ChoiceOverlay();
+    private final byte[] menuBuf = new byte[4096];
     /** Цикл остановлен из-за фатальной ошибки — ждём тапа на перезапуск. */
     private volatile boolean failed;
     private volatile boolean recoverHint;
@@ -247,6 +251,50 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     }
 
     /**
+     * Применить выбор по номеру строки.
+     *
+     * Отправляем ключ и НОМЕР показанного меню: если за время касания меню
+     * сменилось, Rust отвергнет запоздалый тап (chooseAt). Так нельзя
+     * случайно применить улучшение к следующему меню.
+     */
+    private void applyChoice(int idx) {
+        ChoiceMenu m = menu;
+        if (m == null || m.isEmpty() || idx < 0 || idx >= m.keys.length) return;
+        try {
+            int code = Native.chooseAt(m.serial, m.keys[idx]);
+            Diag.add("выбор " + (idx + 1) + " serial=" + m.serial
+                    + " ключ=" + m.keys[idx] + " код=" + code);
+            if (code == 0) {
+                menu = ChoiceMenu.empty();
+            }
+        } catch (Throwable e) {
+            Diag.add("выбор не применился: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Забрать снимок меню из Rust. Зовётся каждый кадр: это один вызов,
+     * а меню меняется редко — но так UI не отстаёт от состояния боя.
+     */
+    private void refreshMenu() {
+        int len;
+        try {
+            len = Native.choiceMenu(menuBuf);
+        } catch (Throwable e) {
+            return;
+        }
+        if (len > 0) {
+            menu = ChoiceMenu.parse(menuBuf, len);
+        } else if (len == 0) {
+            if (!menu.isEmpty()) menu = ChoiceMenu.empty();
+        } else {
+            // Отрицательное — нужно больше места. Увеличиваем буфер на потом,
+            // текущее меню не трогаем.
+            Diag.add("choiceMenu: нужно " + (-len) + " байт, буфер 4096");
+        }
+    }
+
+    /**
      * Остановить цикл и показать причину.
      *
      * Лучше честно застывший экран с текстом, чем живой поток, рисующий
@@ -356,6 +404,10 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         }
         try {
             canvas.drawBitmap(t.bitmap, 0, 0, paint);
+            // Меню выбора: пока оно есть, бой стоит, а пальцем надо попасть
+            // в строку. Рисуем после кадра, в том же Canvas.
+            refreshMenu();
+            overlay.draw(canvas, menu, w, h);
             drawUpdateButton(canvas);
             // Отметка кадра ОБЯЗАНА быть здесь: без неё сторож считает игру
             // зависшей, даже когда кадры идут. Именно это и было в логах
@@ -391,6 +443,14 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         // иначе герой «дёргается» в мёртвой игре и ничего не происходит.
         if (failed && e.getActionMasked() == MotionEvent.ACTION_DOWN) {
             recover();
+            return true;
+        }
+        // Пока открыто меню, палец выбирает строку, а не двигает героя.
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN && overlay.isActive()) {
+            int idx = overlay.hitTest(e.getX(), e.getY());
+            if (idx >= 0) {
+                applyChoice(idx);
+            }
             return true;
         }
         switch (e.getActionMasked()) {
