@@ -275,3 +275,82 @@ impl Frame {
         Ok(())
     }
 }
+
+/// Пиксель RGB565: 5 бит красного, 6 зелёного, 5 синего. Формат
+/// `ANativeWindow` `WINDOW_FORMAT_RGB_565` — половина объёма кадра против
+/// RGB888, и кодировать нечего: значение уходит на экран как есть.
+///
+/// Усечение, а не округление: `r >> 3`. Оно теряет до 7 уровней у 5-битных
+/// каналов и до 3 у зелёного, и это записано в тесте явно — обещать точное
+/// возвращение цвета нельзя ни одним способом упаковки.
+#[inline]
+pub fn rgb565(r: u8, g: u8, b: u8) -> u16 {
+    ((r as u16 >> 3) << 11) | ((g as u16 >> 2) << 5) | (b as u16 >> 3)
+}
+
+/// Обратное расширение для тестов и отладки: биты канала повторяются
+/// в младшие разряды, чтобы белый остался белым, а чёрный — чёрным.
+#[inline]
+pub fn rgb565_to_rgb(v: u16) -> [u8; 3] {
+    let r5 = ((v >> 11) & 0x1f) as u8;
+    let g6 = ((v >> 5) & 0x3f) as u8;
+    let b5 = (v & 0x1f) as u8;
+    [(r5 << 3) | (r5 >> 2), (g6 << 2) | (g6 >> 4), (b5 << 3) | (b5 >> 2)]
+}
+
+/// Отказ упаковки кадра в буфер окна.
+///
+/// Свои поля, а не строка: вызывающий (C-ABI, JNI) переводит их в числовые
+/// коды, а тест сверяет числа, а не текст сообщения.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackError {
+    /// Сколько элементов нужно, чтобы кадр влез целиком.
+    pub need: usize,
+    /// Сколько дали.
+    pub got: usize,
+    /// Шаг строки, с которым просили упаковать.
+    pub stride: u32,
+    /// Шаг уже ширины кадра: строка не влезает физически.
+    pub narrow: bool,
+}
+
+impl Frame {
+    /// Сколько `u16` нужно для кадра при шаге строки `stride`.
+    ///
+    /// Шаг окна (`ANativeWindow_Buffer::stride`) может быть БОЛЬШЕ ширины:
+    /// строка выровнена, и хвост — мусор, писать в него нельзя. Поэтому
+    /// объём — `(h-1)*stride + w`, а не `w*h`: последняя строка кончается
+    /// на `w`, а не на `stride`.
+    pub fn rgb565_len(width: u32, height: u32, stride: u32) -> usize {
+        if width == 0 || height == 0 {
+            return 0;
+        }
+        (height as usize - 1) * stride as usize + width as usize
+    }
+
+    /// Упаковать кадр в буфер окна RGB565 построчно по `stride`.
+    ///
+    /// Запись идёт по строкам: пиксель `(x, y)` кадра попадает в
+    /// `y * stride + x` выходного буфера, а не в `y * w + x`. Без шага
+    /// картинка на экране съезжает косой — чем ниже строка, тем сильнее.
+    pub fn pack_rgb565(&self, out: &mut [u16], stride: u32) -> Result<(), PackError> {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        if (stride as usize) < w {
+            return Err(PackError { need: 0, got: out.len(), stride, narrow: true });
+        }
+        let need = Self::rgb565_len(self.width, self.height, stride);
+        if out.len() < need {
+            return Err(PackError { need, got: out.len(), stride, narrow: false });
+        }
+        let stride = stride as usize;
+        for y in 0..h {
+            let src = &self.pixels[y * w * 3..(y + 1) * w * 3];
+            let base = y * stride;
+            for (x, px) in src.chunks_exact(3).enumerate() {
+                out[base + x] = rgb565(px[0], px[1], px[2]);
+            }
+        }
+        Ok(())
+    }
+}

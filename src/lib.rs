@@ -13,7 +13,7 @@ pub const VERSION_CODE: u32 = 1;
 
 pub use content::{load_dir, load_dirs, Content, LoadError, ModRef};
 pub use save::{Save, SaveError, SAVE_SCHEMA};
-pub use render::{Camera, Frame, BG, ENEMY_COLOR, HERO_COLOR, SHOT_COLOR};
+pub use render::{rgb565, rgb565_to_rgb, Camera, Frame, PackError, BG, ENEMY_COLOR, HERO_COLOR, SHOT_COLOR};
 pub use rng::{sub_seed, Rng};
 pub use sim::{swept_touching, touching, touching_with, Battle, Ev, PlayError, Status};
 
@@ -115,4 +115,21 @@ pub fn ffi_flags_get() -> Option<(bool, bool)> {
         return None;
     }
     Some((out[0] != 0, out[1] != 0))
+}
+
+/// Кадр в буфер окна RGB565 (путь для `ANativeWindow`). Тесты зовут тот же
+/// C-ABI, что и приложение, поэтому раскладка проверяется не по копии кода.
+pub fn ffi_draw_rgb565(out: &mut [u16], tick: u32, width: u32, height: u32, stride: u32) -> i32 {
+    ffi::survivor_draw_rgb565(
+        out.as_mut_ptr(),
+        out.len() as u32,
+        tick,
+        width,
+        height,
+        stride,
+    )
+}
+
+pub fn ffi_rgb565_len(width: u32, height: u32, stride: u32) -> u32 {
+    ffi::survivor_rgb565_len(width, height, stride)
 }

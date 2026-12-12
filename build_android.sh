@@ -37,7 +37,7 @@ fi
 # Чем больше .so, тем вероятнее: дефект проверки, а не сборки.
 DYN=$(mktemp)
 "$TOOLCHAIN/llvm-readelf" --dyn-syms "$SO" > "$DYN"
-for sym in survivor_version survivor_render_frame survivor_enemy_count; do
+for sym in survivor_version survivor_render_frame survivor_enemy_count survivor_draw_rgb565 survivor_rgb565_len; do
     if ! grep -q "\b$sym\$" "$DYN"; then
         rm -f "$DYN"
         echo "не экспортируется $sym" >&2

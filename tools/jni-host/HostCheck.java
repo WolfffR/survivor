@@ -97,6 +97,23 @@ public class HostCheck {
         long ptr = Native.framePtr(lenOut);
         check("framePtr дал адрес и длину " + lenOut[0], ptr != 0 && lenOut[0] == rgb.length);
 
+        // Кадр в буфер окна RGB565: шаг строки больше ширины, хвост не трогается.
+        int sw = 40, sh = 24, stride = 44;
+        int need565 = Native.rgb565Len(sw, sh, stride);
+        check("rgb565Len = (h-1)*stride+w: " + need565, need565 == (sh - 1) * stride + sw);
+        short[] pix = new short[need565];
+        java.util.Arrays.fill(pix, (short) 0x7BDE);
+        int c565 = Native.drawRgb565(pix, st[0], sw, sh, stride);
+        check("drawRgb565 -> 0, получили " + c565, c565 == 0);
+        boolean painted = false;
+        for (int i = 0; i < need565; i++) if (pix[i] != (short) 0x7BDE) { painted = true; break; }
+        check("буфер окна заполнен кадром", painted);
+        check("drawRgb565 отвергает stride < width: 15",
+              Native.drawRgb565(pix, st[0], sw, sh, sw - 1) == 15);
+        short[] tiny = new short[8];
+        check("drawRgb565 на малом буфере -> 12",
+              Native.drawRgb565(tiny, st[0], sw, sh, stride) == 12);
+
         // PNG-путь: файл действительно появляется.
         File png = File.createTempFile("survivor-jni", ".png");
         int rc = Native.renderFrame(content, png.getAbsolutePath(), 2, 80, 48);

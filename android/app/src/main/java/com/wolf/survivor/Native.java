@@ -169,4 +169,22 @@ public final class Native {
             default: return "unknown code " + code;
         }
     }
+
+    /**
+     * Кадр в буфер окна RGB565: без PNG, объём вдвое меньше RGB888.
+     *
+     * <p>Путь для ANativeWindow с WINDOW_FORMAT_RGB_565: нарисовать и упаковать
+     * в буфер вызывающего. Шаг строки окна передаётся явно — он больше ширины,
+     * если строка выровнена, и подмена его шириной сдвигает картинку косой.
+     *
+     * <p>Длина массива: (height-1)*stride + width (см. rgb565Len), не
+     * width*height: последняя строка кончается на width.
+     *
+     * @return 0 успех; 2 массив пуст; 6 бой не смог шагнуть;
+     *         12 буфер мал; 13 бой не открыт; 15 stride меньше width
+     */
+    public static native int drawRgb565(short[] out, int tick, int width, int height, int stride);
+
+    /** Сколько short нужно для кадра при шаге строки окна. */
+    public static native int rgb565Len(int width, int height, int stride);
 }

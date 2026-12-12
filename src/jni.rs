@@ -19,7 +19,7 @@
 use std::ffi::{c_char, CStr, CString};
 use std::ptr;
 
-use jni_sys::{jboolean, jbyteArray, jclass, jint, jintArray, jlong, jstring, JNIEnv, JNI_FALSE};
+use jni_sys::{jboolean, jbyteArray, jclass, jint, jintArray, jlong, jshortArray, jstring, JNIEnv, JNI_FALSE};
 
 use crate::ffi;
 
@@ -317,4 +317,61 @@ pub extern "system" fn Java_com_wolf_survivor_Native_killAll(
     _class: jclass,
 ) -> jint {
     ffi::survivor_kill_all()
+}
+
+/// Кадр в буфер окна RGB565: кодирования нет, объём вдвое меньше RGB888.
+/// Это путь для `ANativeWindow` с `WINDOW_FORMAT_RGB_565`. Шаг строки окна
+/// (`ANativeWindow_Buffer::stride`) передаётся явно: он больше ширины,
+/// если строка выровнена, и брать `width` вместо него нельзя — картинка съедет.
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_drawRgb565(
+    env: *mut JNIEnv,
+    _class: jclass,
+    out: jshortArray,
+    tick: jint,
+    width: jint,
+    height: jint,
+    stride: jint,
+) -> jint {
+    unsafe {
+        if out.is_null() || env.is_null() {
+            return 2;
+        }
+        let cap = ((**env).v1_1.GetArrayLength)(env, out);
+        if cap <= 0 {
+            return 2;
+        }
+        let mut is_copy: jboolean = JNI_FALSE;
+        let p = ((**env).v1_1.GetShortArrayElements)(env, out, &mut is_copy);
+        if p.is_null() {
+            return 2;
+        }
+        let code = ffi::survivor_draw_rgb565(
+            p as *mut u16,
+            cap as u32,
+            tick as u32,
+            width as u32,
+            height as u32,
+            stride as u32,
+        );
+        // 0 = скопировать обратно и освободить временную копию.
+        ((**env).v1_1.ReleaseShortArrayElements)(env, out, p, 0);
+        code
+    }
+}
+
+/// Длина буфера RGB565 при шаге строки окна. Отдельный вызов, а не формула
+/// на Java-стороне: раскладку буфера держит тот, кто в него пишет.
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_rgb565Len(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    width: jint,
+    height: jint,
+    stride: jint,
+) -> jint {
+    if width < 0 || height < 0 || stride < 0 {
+        return 0;
+    }
+    ffi::survivor_rgb565_len(width as u32, height as u32, stride as u32) as jint
 }

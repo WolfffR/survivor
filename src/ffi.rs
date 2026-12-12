@@ -498,3 +498,67 @@ pub extern "C" fn survivor_enemy_count(content_dir: *const std::os::raw::c_char)
         Err(_) => -1,
     }
 }
+
+/// Сколько `u16` нужно для кадра при шаге строки окна.
+/// Шаг окна может быть больше ширины (строка выровнена) — объём считается
+/// как `(h-1)*stride + w`, поэтому длина кадра `h*w` не подходит.
+/// 0 при нулевой геометрии.
+#[no_mangle]
+pub extern "C" fn survivor_rgb565_len(width: u32, height: u32, stride: u32) -> u32 {
+    Frame::rgb565_len(width, height, stride) as u32
+}
+
+/// Довести бой до тика, нарисовать кадр и упаковать его в буфер окна
+/// RGB565 построчно по `stride`. Это путь для `ANativeWindow`:
+/// кодирования нет вовсе, объём вдвое меньше RGB888.
+///
+/// `out` — буфер минимум `survivor_rgb565_len(w, h, stride)` элементов `u16`.
+/// Пиксель `(x, y)` пишется в `y*stride + x`; хвост строки (от `w` до
+/// `stride`) не трогается — он принадлежит окну, а не нам.
+///
+/// 0 при успехе; 2 нулевой указатель; 6 бой не смог шагнуть;
+/// 12 буфер мал; 13 бой не открыт; 15 шаг строки меньше ширины.
+#[no_mangle]
+pub extern "C" fn survivor_draw_rgb565(
+    out: *mut u16,
+    cap: u32,
+    tick: u32,
+    width: u32,
+    height: u32,
+    stride: u32,
+) -> i32 {
+    if out.is_null() {
+        return 2;
+    }
+    if (stride as u64) < width as u64 {
+        return 15;
+    }
+    let need = Frame::rgb565_len(width, height, stride);
+    if (cap as usize) < need {
+        return 12;
+    }
+    let mut g = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    let battle = match g.as_mut() {
+        Some(b) => b,
+        None => return 13,
+    };
+    if battle.run(tick, None).is_err() {
+        return 6;
+    }
+    let (hx, hy) = battle.hero_pos();
+    let cam = Camera::new(hx, hy, battle.camera_zoom());
+    let mut fg = match FRAME.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    let frame = fg.get_or_insert_with(|| Frame::new(width, height));
+    frame.draw_into(battle, width, height, cam, None);
+    let buf = unsafe { std::slice::from_raw_parts_mut(out, need) };
+    match frame.pack_rgb565(buf, stride) {
+        Ok(()) => 0,
+        Err(_) => 12,
+    }
+}
