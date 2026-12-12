@@ -1,0 +1,110 @@
+{
+  "mod": "v1",
+  "version": "1",
+  "seed": 20261212,
+  "hero": { "hp": 100, "speed": 900 },
+  "limits": {
+    "max_alive": 128,
+    "max_spawn": 16,
+    "choice_count": 3,
+    "contact_radius": 1200,
+    "pickup_radius": 40000,
+    "spawn_inner": 30000,
+    "spawn_outer": 45000
+  },
+  "look": {
+    "bg": [10, 12, 20],
+    "hero_color": [90, 210, 255],
+    "enemy_color": [230, 90, 80],
+    "shot_color": [255, 215, 90],
+    "hero_radius": 7,
+    "enemy_radius": 6,
+    "shot_radius": 2
+  },
+  "classes": [
+    {
+      "id": "wanderer",
+      "hp": 120,
+      "speed": 900,
+      "spells": ["v1:bolt", "v1:chill", "v1:greed"],
+      "passives": [{ "kind": "add_damage", "amount": 2 }]
+    },
+    {
+      "id": "glass",
+      "hp": 60,
+      "speed": 1100,
+      "spells": ["v1:bolt"],
+      "passives": [{ "kind": "add_damage", "amount": 8 }]
+    }
+  ],
+  "class": "v1:wanderer",
+  "effects": [
+    { "id": "chill_hit", "kind": "slow", "factor": 0.6, "ticks": 90 },
+    { "id": "thorn", "kind": "damage", "amount": 4 }
+  ],
+  "spells": [
+    {
+      "id": "bolt",
+      "trigger": { "kind": "interval", "every": 24 },
+      "effects": [{ "kind": "damage", "amount": 9 }]
+    },
+    {
+      "id": "chill",
+      "trigger": { "kind": "hit" },
+      "effects": [{ "kind": "slow", "factor": 0.6, "ticks": 90 }]
+    },
+    {
+      "id": "greed",
+      "trigger": { "kind": "pickup" },
+      "effects": [{ "kind": "damage", "amount": 4 }]
+    }
+  ],
+  "enemies": [
+    { "id": "crawler", "hp": 18, "speed": 620, "damage": 6 },
+    { "id": "bat", "hp": 12, "speed": 820, "damage": 4 },
+    { "id": "brute", "hp": 90, "speed": 380, "damage": 14 },
+    { "id": "spitter", "hp": 30, "speed": 520, "damage": 8, "on_hit": "v1:chill_hit" },
+    { "id": "warden", "hp": 260, "speed": 300, "damage": 22 }
+  ],
+  "waves": [
+    {
+      "id": "opening",
+      "at": 120,
+      "every": 180,
+      "bursts": 6,
+      "spawns": [{ "enemy": "v1:crawler", "count": 3 }]
+    },
+    {
+      "id": "bats",
+      "at": 300,
+      "every": 240,
+      "bursts": 4,
+      "spawns": [{ "enemy": "v1:bat", "count": 2 }]
+    },
+    {
+      "id": "spitters",
+      "at": 600,
+      "every": 300,
+      "bursts": 3,
+      "spawns": [{ "enemy": "v1:spitter", "count": 2 }]
+    },
+    {
+      "id": "brutes",
+      "at": 900,
+      "every": 360,
+      "bursts": 2,
+      "spawns": [{ "enemy": "v1:brute", "count": 2 }]
+    },
+    {
+      "id": "warden",
+      "at": 1500,
+      "spawns": [{ "enemy": "v1:warden", "count": 1 }]
+    }
+  ],
+  "upgrades": [
+    { "id": "sharp", "effects": [{ "kind": "add_damage", "amount": 3 }] },
+    { "id": "keen", "effects": [{ "kind": "add_damage", "amount": 6 }] },
+    { "id": "brutal", "effects": [{ "kind": "add_damage", "amount": 9 }] },
+    { "id": "swift", "effects": [{ "kind": "add_damage", "amount": 1 }] }
+  ]
+}
