@@ -17,6 +17,20 @@ TARGET_SDK=34
 [ -x "$BT/aapt2" ] || { echo "нет aapt2 в $BT" >&2; exit 2; }
 [ -f "$PLATFORM" ] || { echo "нет android.jar: $PLATFORM" >&2; exit 2; }
 
+# Замок от ДВУХ одновременных сборок.
+#
+# Симптом был такой: aapt2 падал с "failed to open file: No such file or
+# directory" на файле, который существует. Причина не в aapt2: второй
+# build_apk.sh начинался с очистки $BUILD и стирал каталог под первым.
+# Сборка долгая, её легко запустить дважды (хук + руками), поэтому замок —
+# и берётся он ДО очистки, иначе она успевает сработать.
+LOCK="$PROJ/.build.lock"
+exec 9>"$LOCK"
+if ! flock -n 9; then
+    echo "другая сборка уже идёт (замок $LOCK), жду" >&2
+    flock 9
+fi
+
 rm -rf "$BUILD"
 mkdir -p "$BUILD"/{res,compiled,classes,dex,apk}
 

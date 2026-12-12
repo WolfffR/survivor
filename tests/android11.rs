@@ -614,3 +614,25 @@ fn the_native_rebuild_happens_before_the_build_dir_is_scrubbed() {
         "запусков build_android.sh {calls}: дублирующий блок ломает порядок"
     );
 }
+
+#[test]
+fn two_builds_at_once_do_not_destroy_each_others_directory() {
+    // Симптом: aapt2 падал с "failed to open file: No such file or directory"
+    // на файле, который существует. Причина не в aapt2 — второй
+    // build_apk.sh начинал с очистки каталога сборки и стирал его под первым.
+    // Сборку легко запустить дважды: post-commit хук и руками.
+    let src = read("build_apk.sh");
+
+    assert!(
+        src.contains("flock"),
+        "нет замка: две одновременные сборки будут стирать каталог друг друга"
+    );
+
+    // Замок обязан браться ДО очистки каталога — иначе она успевает пройти.
+    let lock_at = src.find("flock -n 9").expect("нет захвата замка");
+    let wipe_at = src.find("rm -rf \"$BUILD\"").expect("нет очистки каталога");
+    assert!(
+        lock_at < wipe_at,
+        "замок берётся ПОСЛЕ очистки каталога: гонка сохраняется"
+    );
+}
