@@ -135,12 +135,100 @@ pub extern "C" fn survivor_set_move(dx: i32, dy: i32) -> i32 {
         Err(_) => return 8,
     };
     match g.as_mut() {
-        Some(b) => match b.set_move(dx, dy) {
-            Ok(()) => 0,
-            Err(_) => 10,
-        },
+        Some(b) => {
+            if b.input_blocked() {
+                // Отдельный код на каждый отказ: приложение по 10 будет
+                // искать ошибку в своём стике, а тут ввод просто закрыт.
+                return 14;
+            }
+            match b.set_move(dx, dy) {
+                Ok(()) => 0,
+                Err(_) => 10,
+            }
+        }
         None => 9,
     }
+}
+
+/// Пауза сима. На паузе тик не идёт и НЕ копится: снял паузу — бой
+/// продолжается с того же тика. Это отдельный флаг от блока ввода.
+/// 0 при успехе, 9 если бой не открыт.
+#[no_mangle]
+pub extern "C" fn survivor_set_paused(paused: i32) -> i32 {
+    let mut g = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    match g.as_mut() {
+        Some(b) => {
+            b.set_paused(paused != 0);
+            0
+        }
+        None => 9,
+    }
+}
+
+/// Заблокировать ввод, НЕ останавливая бой (экран меню, мини-игра).
+/// 0 при успехе, 9 если бой не открыт.
+#[no_mangle]
+pub extern "C" fn survivor_set_input_blocked(blocked: i32) -> i32 {
+    let mut g = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    match g.as_mut() {
+        Some(b) => {
+            b.set_input_blocked(blocked != 0);
+            0
+        }
+        None => 9,
+    }
+}
+
+/// Окно потеряло/получило фокус. Потеря сбрасывает зажатый стик и закрывает
+/// ввод: иначе герой идёт сам без пальца. Возврат открывает ввод, но стик
+/// остаётся в нуле. 0 при успехе, 9 если бой не открыт.
+#[no_mangle]
+pub extern "C" fn survivor_focus(gained: i32) -> i32 {
+    let mut g = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    match g.as_mut() {
+        Some(b) => {
+            if gained != 0 {
+                b.focus_gained();
+            } else {
+                b.focus_lost();
+            }
+            0
+        }
+        None => 9,
+    }
+}
+
+/// Флаги кадра: out — массив минимум из 2 i32 — [paused, input_blocked].
+/// Отдельный вызов, а не расширение survivor_state: приложение, собранное
+/// под старый контракт из 7 чисел, не должно получать мусор в конце.
+/// 0 при успехе, 2 мал буфер, 9 нет боя.
+#[no_mangle]
+pub extern "C" fn survivor_flags(out: *mut i32, cap: u32) -> i32 {
+    if out.is_null() || cap < 2 {
+        return 2;
+    }
+    let g = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    let b = match g.as_ref() {
+        Some(b) => b,
+        None => return 9,
+    };
+    unsafe {
+        *out = if b.paused() { 1 } else { 0 };
+        *out.add(1) = if b.input_blocked() { 1 } else { 0 };
+    }
+    0
 }
 
 /// Выбрать улучшение по ключу из предложения с номером `serial`.

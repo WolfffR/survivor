@@ -40,6 +40,8 @@ pub enum Status {
     Done,
     NeedChoice,
     Timeout,
+    /// Сим стоит на паузе: тик не идёт и не копится.
+    Paused,
 }
 
 struct Pos { x: i32, y: i32 }
@@ -109,6 +111,11 @@ pub struct Battle {
     pending: bool,
     chose: bool,
     done: bool,
+    /// Сим стоит: тик не идёт и, главное, не копится.
+    paused: bool,
+    /// Ввод заблокирован. Отдельный флаг от паузы: бой может идти,
+    /// пока палец занят меню или мини-игрой.
+    input_blocked: bool,
     pub events: Vec<Ev>,
     pub log: Vec<String>,
     effects: HashMap<&'static str, ApplyFn>,
@@ -153,6 +160,8 @@ impl Battle {
             pending: false,
             chose: false,
             done: false,
+            paused: false,
+            input_blocked: false,
             events: Vec::new(),
             log: Vec::new(),
             effects,
@@ -219,8 +228,48 @@ impl Battle {
                 key: format!("{dx},{dy}"),
             });
         }
+        if self.input_blocked {
+            return Err(PlayError {
+                detail: "ввод заблокирован".into(),
+                key: format!("{dx},{dy}"),
+            });
+        }
         self.hero_dir = (dx, dy);
         Ok(())
+    }
+
+    /// Поставить сим на паузу или снять. На паузе тик не идёт и не копится:
+    /// после возобновления бой продолжается с того же тика, а не догоняет
+    /// пропущенные. Флаг блока ввода пауза не трогает — они независимы.
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Заблокировать ввод, не останавливая бой: так экран меню или мини-игра
+    /// забирают касания, а волна продолжается.
+    pub fn set_input_blocked(&mut self, blocked: bool) {
+        self.input_blocked = blocked;
+    }
+
+    pub fn input_blocked(&self) -> bool {
+        self.input_blocked
+    }
+
+    /// Окно ушло в фон. Зажатый стик сбрасывается — иначе герой идёт сам
+    /// без пальца, — и ввод блокируется до `focus_gained`.
+    pub fn focus_lost(&mut self) {
+        self.input_blocked = true;
+        self.hero_dir = (0, 0);
+    }
+
+    /// Окно вернулось: ввод снова принимается. Направление не восстанавливается —
+    /// палец за это время отпустили, и стик должен быть в нуле.
+    pub fn focus_gained(&mut self) {
+        self.input_blocked = false;
     }
 
     pub fn hero_speed(&self) -> i32 {
@@ -338,6 +387,7 @@ impl Battle {
 
     pub fn run(&mut self, max_ticks: u32, mut pick: Option<&str>) -> Result<Status, PlayError> {
         while self.tick < max_ticks {
+            let before = self.tick;
             if self.pending {
                 let key = pick.take().ok_or_else(|| PlayError {
                     detail: "нужен выбор улучшения".into(),
@@ -351,6 +401,12 @@ impl Battle {
             self.step()?;
             if self.done {
                 return Ok(Status::Done);
+            }
+            if self.tick == before && !self.pending {
+                // Шаг не сдвинул тик — сим на паузе. Проверка ПО ФАКТУ, а не
+                // второй копией `self.paused`: без неё цикл крутится вечно,
+                // и прогон на паузе вешает вызывающего вместо ответа.
+                return Ok(Status::Paused);
             }
         }
         if self.pending {
@@ -418,6 +474,11 @@ impl Battle {
     }
 
     fn step(&mut self) -> Result<(), PlayError> {
+        // Пауза: тик стоит. Никакой очереди пропущенных тиков не существует —
+        // после снятия паузы бой идёт с того же номера тика.
+        if self.paused {
+            return Ok(());
+        }
         self.tick += 1;
         self.spawn_due_waves()?;
         self.resolve_shots()?;

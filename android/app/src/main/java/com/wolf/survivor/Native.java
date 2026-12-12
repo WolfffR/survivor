@@ -106,6 +106,42 @@ public final class Native {
      */
     public static native int renderRgb(byte[] out, int tick, int width, int height);
 
+    /**
+     * Пауза сима. На паузе тик не идёт и НЕ копится: снял паузу — бой
+     * продолжается с того же тика, пропущенное не догоняется.
+     * Это отдельный флаг от блокировки ввода: бой может стоять, пока
+     * ввод открыт, и идти, пока ввод закрыт.
+     *
+     * @return 0 успех; 9 бой не открыт
+     */
+    public static native int setPaused(boolean paused);
+
+    /**
+     * Заблокировать ввод, не останавливая бой: так экран меню или мини-игра
+     * забирают касания, а волна продолжается.
+     *
+     * @return 0 успех; 9 бой не открыт
+     */
+    public static native int setInputBlocked(boolean blocked);
+
+    /**
+     * Смена фокуса окна. Потеря (gained=false) сбрасывает зажатый стик и
+     * закрывает ввод — иначе герой идёт сам без пальца. Возврат открывает
+     * ввод, но направление не восстанавливает.
+     *
+     * @return 0 успех; 9 бой не открыт
+     */
+    public static native int focus(boolean gained);
+
+    /**
+     * Два флага кадра в out длиной минимум 2: [paused, inputBlocked].
+     * Отдельный вызов, а не расширение state(): приложение, собранное под
+     * старый контракт из 7 чисел, не получает мусор в конце массива.
+     *
+     * @return 0 успех; 2 буфер мал; 9 бой не открыт
+     */
+    public static native int flags(int[] out);
+
     /** Текущий бонус урона героя. -1 если бой не открыт. */
     public static native int bonus();
 
@@ -128,6 +164,7 @@ public final class Native {
             case 11: return "choice not open or key not offered";
             case 12: return "buffer too small";
             case 13: return "battle not open";
+            case 14: return "input blocked";
             case -1: return "content load failed";
             default: return "unknown code " + code;
         }

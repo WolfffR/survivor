@@ -93,3 +93,23 @@ pub fn ffi_bonus() -> i32 {
 pub fn ffi_kill_all() -> i32 {
     ffi::survivor_kill_all()
 }
+
+pub fn ffi_set_paused(paused: bool) -> i32 {
+    ffi::survivor_set_paused(if paused { 1 } else { 0 })
+}
+
+pub fn ffi_set_input_blocked(blocked: bool) -> i32 {
+    ffi::survivor_set_input_blocked(if blocked { 1 } else { 0 })
+}
+
+pub fn ffi_focus(gained: bool) -> i32 {
+    ffi::survivor_focus(if gained { 1 } else { 0 })
+}
+
+pub fn ffi_flags_get() -> Option<(bool, bool)> {
+    let mut out = [0i32; 2];
+    if ffi::survivor_flags(out.as_mut_ptr(), 2) != 0 {
+        return None;
+    }
+    Some((out[0] != 0, out[1] != 0))
+}

@@ -45,7 +45,7 @@ fn main() -> ExitCode {
         }
     };
     match battle.run(ticks, pick.as_deref()) {
-        Ok(Status::Done) | Ok(Status::NeedChoice) | Ok(Status::Timeout) => {
+        Ok(Status::Done) | Ok(Status::NeedChoice) | Ok(Status::Timeout) | Ok(Status::Paused) => {
             for line in &battle.log {
                 println!("{line}");
             }

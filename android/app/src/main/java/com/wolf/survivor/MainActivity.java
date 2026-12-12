@@ -62,8 +62,35 @@ public class MainActivity extends Activity {
         }
         report.append('\n');
 
+        int[] flags = new int[2];
+        if (Native.flags(flags) == 0) {
+            report.append("флаги: пауза=").append(flags[0])
+                  .append(" ввод закрыт=").append(flags[1]).append('\n');
+        }
+
         Log.i(TAG, report.toString());
         show(report.toString());
+    }
+
+    /**
+     * Окно ушло из виду. Две вещи, и они не связаны:
+     *  - сим ставится на паузу (в фоне бой не крутится);
+     *  - ввод закрывается и зажатый стик сбрасывается, иначе на возврате
+     *    герой идёт сам без пальца.
+     */
+    @Override
+    protected void onPause() {
+        super.onPause();
+        Native.setPaused(true);
+        Native.focus(false);
+    }
+
+    /** Окно вернулось: ввод открыт, сим идёт. Направление за нас не восстанавливается. */
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Native.focus(true);
+        Native.setPaused(false);
     }
 
     /** Скопировать assets/content/* во внутренний каталог приложения. */
