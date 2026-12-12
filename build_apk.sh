@@ -20,6 +20,17 @@ TARGET_SDK=34
 rm -rf "$BUILD"
 mkdir -p "$BUILD"/{res,compiled,classes,dex,apk}
 
+# Версия растёт сама: versionCode = число коммитов, versionName = 0.<N>.
+# Без растущего versionCode Android откажется ставить обновление поверх.
+COMMITS=$(git -C "$PROJ" rev-list --count HEAD)
+BUILD_NUM=${BUILD_NUM:-$COMMITS}
+MANIFEST="$BUILD/AndroidManifest.xml"
+sed -e "s/android:versionCode=\"[0-9]*\"/android:versionCode=\"$BUILD_NUM\"/" \
+    -e "s/android:versionName=\"[^\"]*\"/android:versionName=\"0.$BUILD_NUM\"/" \
+    "$AND/app/src/main/AndroidManifest.xml" > "$MANIFEST"
+grep -q "versionCode=\"$BUILD_NUM\"" "$MANIFEST" || { echo "версия не проставилась" >&2; exit 11; }
+echo "версия: $BUILD_NUM (0.$BUILD_NUM)"
+
 # 1. Ресурсы: манифест + res -> бинарный APK-контейнер
 mkdir -p "$AND/app/src/main/res"
 
@@ -34,7 +45,7 @@ fi
 "$BT/aapt2" link \
   -o "$BUILD/apk/base.apk" \
   -I "$PLATFORM" \
-  --manifest "$AND/app/src/main/AndroidManifest.xml" \
+  --manifest "$MANIFEST" \
   --min-sdk-version "$MIN_SDK" \
   --target-sdk-version "$TARGET_SDK" \
   -A "$AND/app/src/main/assets" \
