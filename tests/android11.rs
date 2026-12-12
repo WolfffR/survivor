@@ -196,3 +196,52 @@ fn no_scoped_storage_violations() {
         }
     }
 }
+
+#[test]
+fn a_failed_loop_can_be_restarted_by_a_tap() {
+    // Опус (оба): после фатальной ошибки симуляция встаёт, но игрок должен
+    // иметь путь назад. Без этого failLoop оставлял игру мёртвой навсегда:
+    // причина видна, а делать нечего.
+    let src = read("android/app/src/main/java/com/wolf/survivor/GameView.java");
+    assert!(
+        src.contains("private void recover()"),
+        "нет метода восстановления после сбоя"
+    );
+    assert!(
+        src.contains("Native.reset()"),
+        "recover обязан сбрасывать бой, иначе после сбоя игра продолжится с битым состоянием"
+    );
+    // Тап при failed обязан звать recover, а не двигать героя.
+    let i = src.find("public boolean onTouchEvent(").expect("нет onTouchEvent");
+    let rest = &src[i..];
+    let end = rest.find("\n    }").unwrap_or(rest.len());
+    let body = &rest[..end];
+    assert!(
+        body.contains("if (failed") && body.contains("recover()"),
+        "тап после сбоя не поднимает игру"
+    );
+}
+
+#[test]
+fn a_disallowed_install_source_is_not_treated_as_hopeless() {
+    // Опус: canRequestPackageInstalls() == false значит «источник не
+    // разрешён», а НЕ «экран установщика не откроется». Ранняя проверка
+    // отказывала в установке на ровном месте — система сама предложила бы
+    // разрешение. Проверяем, что в ЖИВОМ коде такой проверки нет.
+    let src = read("android/app/src/main/java/com/wolf/survivor/Updater.java");
+    let live: String = src
+        .lines()
+        .filter(|l| !l.trim().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !live.contains("canRequestPackageInstalls()"),
+        "вернулась ранняя проверка canRequestPackageInstalls в живом коде: \
+         она отказывает до попытки открыть установщик"
+    );
+    assert!(
+        live.contains("resolveActivity"),
+        "нет resolveActivity: без него startActivity на отсутствующий \
+         установщик даёт ActivityNotFoundException"
+    );
+}

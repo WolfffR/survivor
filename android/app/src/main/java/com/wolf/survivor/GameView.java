@@ -53,6 +53,9 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     /** Счётчики подряд идущих сбоев: показываем причину, но не умираем. */
     private int tickErrors;
     private int frameErrors;
+    /** Цикл остановлен из-за фатальной ошибки — ждём тапа на перезапуск. */
+    private volatile boolean failed;
+    private volatile boolean recoverHint;
 
     /** Кнопка обновления: правый верхний угол, 120x120 dp-независимых пикселей. */
     private static final int UPDATE_BTN = 140;
@@ -206,9 +209,43 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     private void failLoop(final String why) {
         Log.e(TAG, "цикл остановлен: " + why);
         running = false;
+        failed = true;
         setVersionText(why);
         // Причина остаётся на экране, а не гаснет через 8 секунд.
         statusUntil = Long.MAX_VALUE;
+        // Опус: «предложи перезапуск через Android UI, независимо от
+        // игрового потока». Тап по экрану поднимает игру снова — цикл
+        // от этого поток не запускает, его запустит только surfaceCreated.
+        recoverHint = true;
+    }
+
+    /**
+     * Поднять игру после сбоя: сбросить бой и запустить цикл заново.
+     *
+     * Без этого failLoop оставлял игру мёртвой навсегда — причину видно,
+     * а делать нечего. Опус (оба): причина должна сопровождаться
+     * возможностью перезапуска.
+     */
+    private void recover() {
+        failed = false;
+        recoverHint = false;
+        tickErrors = 0;
+        frameErrors = 0;
+        statusText = "";
+        statusUntil = 0;
+        try {
+            Native.reset();
+        } catch (Throwable e) {
+            Log.e(TAG, "reset не удался", e);
+        }
+        synchronized (loopLock) {
+            if (thread != null && thread.isAlive()) return;
+            running = true;
+            thread = new Thread(this, "survivor-loop");
+            thread.setPriority(Thread.NORM_PRIORITY + 1);
+            thread.start();
+        }
+        Log.i(TAG, "игра поднята заново после сбоя");
     }
 
     /**
@@ -270,6 +307,12 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
+        // После сбоя первый тап поднимает игру, а не двигает героя:
+        // иначе герой «дёргается» в мёртвой игре и ничего не происходит.
+        if (failed && e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            recover();
+            return true;
+        }
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 // Угол — кнопка обновления, а не стик: иначе тап по ней
@@ -356,6 +399,9 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         String st = statusText;
         if (st != null && st.length() > 0 && System.currentTimeMillis() < statusUntil) {
             canvas.drawText(st, 16, 62, textPaint);
+        }
+        if (recoverHint) {
+            canvas.drawText("тапни, чтобы продолжить", 16, 90, textPaint);
         }
     }
 

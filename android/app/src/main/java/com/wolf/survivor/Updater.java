@@ -80,10 +80,7 @@ final class Updater {
     void retryPendingInstall() {
         File apk = pendingApk;
         if (apk == null) return;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                && !activity.getPackageManager().canRequestPackageInstalls()) {
-            return;
-        }
+        // Пользователь вернулся из настроек — пробуем снова без условий.
         pendingApk = null;
         launchInstaller(apk);
     }
@@ -99,13 +96,8 @@ final class Updater {
             busy = false;
             return;
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                && !activity.getPackageManager().canRequestPackageInstalls()) {
-            pendingApk = apk;
-            say("нужно разрешение — открою настройки");
-            openInstallSettings();
-            return;
-        }
+        // Не проверять canRequestPackageInstalls заранее: false значит лишь
+        // «источник не разрешён», и система сама предложит это разрешить.
         main.post(new InstallTask(this, apk));
     }
 
@@ -114,13 +106,6 @@ final class Updater {
         if (apk == null || !apk.exists() || apk.length() < 100_000) {
             say("скачать не удалось");
             busy = false;
-            return;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                && !activity.getPackageManager().canRequestPackageInstalls()) {
-            pendingApk = apk;
-            say("нужно разрешение — открою настройки");
-            openInstallSettings();
             return;
         }
         launchInstaller(apk);
@@ -138,20 +123,34 @@ final class Updater {
     }
 
     private void launchInstaller(File apk) {
+        // content:// через свой ApkProvider: file:// на Android 7+
+        // бросает FileUriExposedException.
+        Uri uri = Uri.parse("content://" + activity.getPackageName()
+                + ".updates/" + apk.getName());
+        Intent i = new Intent(Intent.ACTION_VIEW);
+        i.setDataAndType(uri, "application/vnd.android.package-archive");
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+
+        // Опус: canRequestPackageInstalls() == false означает «источник не
+        // разрешён», а НЕ «экран установщика не откроется». Поэтому сначала
+        // пробуем открыть: система сама покажет свой экран и предложит
+        // разрешение. Решать за неё — терять установку на ровном месте.
+        if (i.resolveActivity(activity.getPackageManager()) == null) {
+            say("нет установщика APK на устройстве");
+            busy = false;
+            return;
+        }
         try {
-            // content:// через свой ApkProvider: file:// на Android 7+
-            // бросает FileUriExposedException.
-            Uri uri = Uri.parse("content://" + activity.getPackageName()
-                    + ".updates/" + apk.getName());
-            Intent i = new Intent(Intent.ACTION_VIEW);
-            i.setDataAndType(uri, "application/vnd.android.package-archive");
-            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             activity.startActivity(i);
             say("открыл установщик");
+            pendingApk = apk;   // вернулись из настроек — попробуем ещё раз
         } catch (Throwable e) {
             Log.e(TAG, "installer failed", e);
-            say("установщик не открылся: " + e.getClass().getSimpleName());
+            // Вот теперь причина настоящая: пробуем через настройки.
+            say("нет разрешения — открываю настройки");
+            pendingApk = apk;
+            openInstallSettings();
         }
         busy = false;
     }
