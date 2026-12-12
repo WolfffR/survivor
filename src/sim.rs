@@ -106,8 +106,9 @@ pub struct Battle {
     upgrades: HashMap<String, Upgrade>,
     named: HashMap<String, EffectSpec>,
     wave_index: usize,
-    /// Индексы волн, уже поставленных в бой (по времени или по зачистке).
-    spawned: Vec<bool>,
+    /// Сколько порций спавна каждой волны уже вышло. Поток (`every`) идёт
+    /// по одной порции за раз; волна без `every` — одна порция на всю жизнь.
+    fired: Vec<u32>,
     pending: bool,
     chose: bool,
     done: bool,
@@ -156,7 +157,7 @@ impl Battle {
             upgrades: content.upgrades,
             named: content.effects,
             wave_index: 0,
-            spawned: Vec::new(),
+            fired: Vec::new(),
             pending: false,
             chose: false,
             done: false,
@@ -166,10 +167,11 @@ impl Battle {
             log: Vec::new(),
             effects,
         };
-        battle.spawned = vec![false; battle.waves.len()];
+        battle.fired = vec![0; battle.waves.len()];
         // Волна с `at` ждёт своего тика; без `at` — старое поведение, старт сразу.
         if battle.waves[0].at.is_none() {
-            battle.spawn_wave(0)?;
+            battle.fired[0] = 1;
+            battle.spawn_wave_burst(0, 0)?;
         }
         Ok(battle)
     }
@@ -698,22 +700,33 @@ impl Battle {
         Ok(())
     }
 
+    /// Поставить в бой очередную порцию каждой волны, чей тик наступил.
+    ///
+    /// Порция `k` волны выходит на тике `at + k * every`. Номер выведшейся
+    /// порции хранится в `fired`: без него условие `tick >= at` истинно на
+    /// каждом следующем тике, и один залп превращается в бесконечный поток —
+    /// тест ловит это как «4 вместо 2» на повторном шаге.
+    ///
+    /// Тик растёт строго на 1 за шаг, `every > 0`, поэтому два порции одной
+    /// волны на одном тике невозможны и «догон пачкой» не нужен: одна порция
+    /// за тик. Пауза тик не двигает — значит и бюджет волны она не съедает.
     fn spawn_due_waves(&mut self) -> Result<(), PlayError> {
-        let due: Vec<usize> = self
-            .waves
-            .iter()
-            .enumerate()
-            .filter(|(i, w)| {
-                !self.spawned.get(*i).copied().unwrap_or(false)
-                    && matches!(w.at, Some(at) if self.tick >= at)
-            })
-            .map(|(i, _)| i)
-            .collect();
-        for index in due {
-            if let Some(flag) = self.spawned.get_mut(index) {
-                *flag = true;
+        let mut due: Vec<usize> = Vec::new();
+        for (i, w) in self.waves.iter().enumerate() {
+            let Some(at) = w.at else { continue };
+            let fired = self.fired.get(i).copied().unwrap_or(0);
+            if fired >= w.bursts {
+                continue;
             }
-            self.spawn_wave(index)?;
+            let every = w.every.unwrap_or(0) as u64;
+            if self.tick as u64 >= at as u64 + (fired as u64) * every {
+                due.push(i);
+            }
+        }
+        for index in due {
+            let k = self.fired[index];
+            self.fired[index] = k + 1;
+            self.spawn_wave_burst(index, k)?;
         }
         Ok(())
     }
@@ -743,10 +756,20 @@ impl Battle {
 
     fn advance(&mut self) -> Result<(), PlayError> {
         self.wave_index += 1;
-        if let Some(flag) = self.spawned.get_mut(self.wave_index) {
-            *flag = true;
+        if let Some(n) = self.fired.get_mut(self.wave_index) {
+            *n = 1;
         }
-        self.spawn_wave(self.wave_index)
+        self.spawn_wave_burst(self.wave_index, 0)
+    }
+
+    /// Все ли порции всех волн уже вышли. Победа на расписании — это не «волна
+    /// начала приходить», а «поток волны закончился»: иначе бой объявляется
+    /// выигранным на первой порции из пяти.
+    fn all_bursts_done(&self) -> bool {
+        self.waves
+            .iter()
+            .enumerate()
+            .all(|(i, w)| self.fired.get(i).copied().unwrap_or(0) >= w.bursts)
     }
 
     /// Хотя бы одна волна задана временем — значит бой идёт по расписанию, не по зачистке.
@@ -755,7 +778,7 @@ impl Battle {
     }
 
     fn check_time_done(&mut self) -> Result<(), PlayError> {
-        let all_spawned = self.spawned.iter().all(|f| *f);
+        let all_spawned = self.all_bursts_done();
         if self.living_count() > 0 || self.orb_count() > 0 {
             return Ok(());
         }
@@ -802,22 +825,29 @@ impl Battle {
         self.events.push(Ev::Choice { options });
     }
 
-    fn spawn_wave(&mut self, index: usize) -> Result<(), PlayError> {
+    /// Одна порция спавна волны. Свой поток случайности на (волна, порция):
+    /// иначе порции одного потока вставали бы в одинаковые точки, а число
+    /// выстрелов сдвигало бы раскладку следующих волн.
+    fn spawn_wave_burst(&mut self, index: usize, burst: u32) -> Result<(), PlayError> {
         let wave = self.waves.get(index).cloned().ok_or_else(|| PlayError {
             detail: "нет волны".into(),
             key: index.to_string(),
         })?;
         let mut n = 0i32;
         let mut total = 0u32;
-        // Отдельный поток на спавн этой волны: число атак в бою не должно
-        // сдвигать позиции врагов следующих волн.
-        let mut spawn_rng = Rng::new(sub_seed(self.seed, "spawn", index as u64));
+        let stream = (index as u64) * 1_000_000 + burst as u64;
+        let mut spawn_rng = Rng::new(sub_seed(self.seed, "spawn", stream));
         for spawn in &wave.spawns {
             total += spawn.count;
-            if total > self.limits.max_alive {
+            // Пул фиксированного размера: переполнение — отказ, а не рост.
+            // Считаем живых на момент спавна, а не только размер порции —
+            // иначе поток из четырёх порций по 40 при пределе 128 проскочит
+            // предел на второй порции.
+            let alive = self.living_count() as u32 + total;
+            if alive > self.limits.max_alive {
                 return Err(PlayError {
                     detail: format!(
-                        "волна просит больше {} живых, пул не растёт",
+                        "волна просит {alive} живых при пределе {}, пул не растёт",
                         self.limits.max_alive
                     ),
                     key: wave.key.clone(),

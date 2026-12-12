@@ -129,6 +129,11 @@ pub struct Wave {
     pub spawns: Vec<Spawn>,
     /// Тик симуляции, на котором волна стартует. None — старое поведение: по зачистке.
     pub at: Option<u32>,
+    /// Интервал между порциями спавна. None — волна приходит одним залпом,
+    /// как раньше. Some — поток: `bursts` порций с шагом `every` тиков начиная с `at`.
+    pub every: Option<u32>,
+    /// Сколько порций спавнит поток. Для волны без `every` — 1.
+    pub bursts: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -779,11 +784,48 @@ fn parse_wave(
             Some(n)
         }
     };
+    let every = match item.get("every") {
+        None => None,
+        Some(v) => {
+            let n = v.as_u64().ok_or_else(|| err(file, &key, "every должен быть числом"))? as u32;
+            if n == 0 {
+                return Err(err(file, &key, "every должен быть > 0"));
+            }
+            Some(n)
+        }
+    };
+    let bursts = match item.get("bursts") {
+        None => 1,
+        Some(v) => {
+            let n = v.as_u64().ok_or_else(|| err(file, &key, "bursts должен быть числом"))? as u32;
+            if n == 0 {
+                return Err(err(file, &key, "bursts должен быть > 0"));
+            }
+            n
+        }
+    };
+    // Поток без момента старта неоднозначен: «каждый every тиков» от чего?
+    // Требуем `at`, чтобы кривая была задана целиком, а не наполовину.
+    if every.is_some() && at.is_none() {
+        return Err(err(file, &key, "every требует at"));
+    }
+    if every.is_none() && bursts != 1 {
+        return Err(err(file, &key, "bursts требует every"));
+    }
+    // Потолок пула — на ВЕСЬ поток, а не на одну порцию: иначе поток
+    // проскочит предел живых на третьей порции и бой упадёт в середине.
+    let per_burst: u32 = spawns.iter().map(|s| s.count).sum();
+    let total = per_burst.saturating_mul(bursts);
+    if total > limits_max_spawn.saturating_mul(limits_max_spawn) {
+        return Err(err(file, &key, format!("поток просит {total} врагов, это больше пула")));
+    }
     Ok(Wave {
         key,
         file: file.to_string(),
         spawns,
         at,
+        every,
+        bursts,
     })
 }
 
