@@ -59,6 +59,64 @@
           "amount": 5
         }
       ]
+    },
+    {
+      "id": "vital",
+      "effects": [
+        {
+          "kind": "add_hp",
+          "amount": 20
+        }
+      ]
+    },
+    {
+      "id": "swift",
+      "effects": [
+        {
+          "kind": "add_speed",
+          "amount": 400
+        }
+      ]
+    },
+    {
+      "id": "wide",
+      "effects": [
+        {
+          "kind": "add_radius",
+          "amount": 3
+        }
+      ]
+    },
+    {
+      "id": "volley",
+      "effects": [
+        {
+          "kind": "add_shots",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "rapid",
+      "effects": [
+        {
+          "kind": "add_interval",
+          "amount": -5
+        }
+      ]
+    },
+    {
+      "id": "brute",
+      "effects": [
+        {
+          "kind": "add_damage",
+          "amount": 8
+        },
+        {
+          "kind": "add_hp",
+          "amount": 10
+        }
+      ]
     }
   ],
   "hero": {

@@ -218,6 +218,10 @@ pub struct Battle {
     world: World,
     hero: Entity,
     hero_speed: i32,
+    /// Дополнительные снаряды за выстрел — цель улучшения «снаряды».
+    extra_shots: i32,
+    /// Прибавка к темпу стрельбы (минус к интервалу в тиках).
+    interval_bonus: i32,
     hero_dir: (i32, i32),
     seed: u64,
     limits: crate::content::Limits,
@@ -321,6 +325,8 @@ impl Battle {
             world,
             hero,
             hero_speed,
+            extra_shots: 0,
+            interval_bonus: 0,
             hero_dir: (0, 0),
             seed: content.seed,
             limits: content.limits,
@@ -1428,6 +1434,13 @@ fn effect_table() -> HashMap<&'static str, ApplyFn> {
     m.insert("damage", apply_damage as ApplyFn);
     m.insert("slow", apply_slow as ApplyFn);
     m.insert("add_damage", apply_add_damage as ApplyFn);
+    // Герой: здоровье, скорость, размер выстрела, число выстрелов, темп.
+    // Всё — данные: новый мод добавляет свой вид через этот же реестр.
+    m.insert("add_hp", apply_add_hp as ApplyFn);
+    m.insert("add_speed", apply_add_speed as ApplyFn);
+    m.insert("add_radius", apply_add_radius as ApplyFn);
+    m.insert("add_shots", apply_add_shots as ApplyFn);
+    m.insert("add_interval", apply_add_interval as ApplyFn);
     m
 }
 
@@ -1481,4 +1494,36 @@ fn apply_add_damage(battle: &mut Battle, target: Entity, ef: &EffectSpec, _spell
     if let Ok(mut bonus) = battle.world.get::<&mut Bonus>(who) {
         bonus.damage += ef.amount;
     }
+}
+
+/// Прибавка к запасу здоровья. Текущее тоже растим: иначе улучшение
+/// «здоровье +20» не лечит, а только поднимает потолок — игрок не видит
+/// эффекта и считает выбор бесполезным.
+fn apply_add_hp(battle: &mut Battle, _target: Entity, ef: &EffectSpec, _spell: &str) {
+    if let Ok(mut hp) = battle.world.get::<&mut Hp>(battle.hero) {
+        hp.cur += ef.amount;
+    }
+}
+
+/// Прибавка к скорости героя.
+fn apply_add_speed(battle: &mut Battle, _target: Entity, ef: &EffectSpec, _spell: &str) {
+    // Скорость хранится в Battle, а не в компоненте: так её меняет и
+    // замедление врагов через Move, без гонки двух источников правды.
+    battle.hero_speed = (battle.hero_speed + ef.amount).max(0);
+}
+
+/// Прибавка к радиусу выстрела — в Look, откуда берётся при отрисовке.
+fn apply_add_radius(battle: &mut Battle, _target: Entity, ef: &EffectSpec, _spell: &str) {
+    let r = battle.look.shot_radius + ef.amount;
+    battle.look.shot_radius = r.clamp(1, 256);
+}
+
+/// Больше снарядов за выстрел.
+fn apply_add_shots(battle: &mut Battle, _target: Entity, ef: &EffectSpec, _spell: &str) {
+    battle.extra_shots = (battle.extra_shots + ef.amount).max(0);
+}
+
+/// Быстрее стрельба: минус к интервалу в тиках.
+fn apply_add_interval(battle: &mut Battle, _target: Entity, ef: &EffectSpec, _spell: &str) {
+    battle.interval_bonus += ef.amount;
 }

@@ -4,7 +4,19 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-pub const EFFECT_KINDS: &[&str] = &["damage", "slow", "add_damage"];
+/// Список видов эффектов для валидации контента. Обязан совпадать с
+/// EFFECT_RULES: расхождение значит, что вид есть в правилах, но его
+/// отвергнут при загрузке (или наоборот).
+pub const EFFECT_KINDS: &[&str] = &[
+    "damage",
+    "slow",
+    "add_damage",
+    "add_hp",
+    "add_speed",
+    "add_radius",
+    "add_shots",
+    "add_interval",
+];
 pub const DEFAULT_HERO_HP: i32 = 100;
 
 /// Правило триггера: имя из контента и что от него требуется при разборе.
@@ -98,6 +110,14 @@ pub const EFFECT_RULES: &[EffectRule] = &[
     EffectRule { kind: "damage", needs_amount: true, needs_factor: false },
     EffectRule { kind: "slow", needs_amount: false, needs_factor: true },
     EffectRule { kind: "add_damage", needs_amount: true, needs_factor: false },
+    // Улучшения героя. Раньше их не было ВООБЩЕ: единственным улучшением был
+    // add_damage, поэтому меню выбора предлагало один вариант — выбирать
+    // было не из чего, и игра казалась пустой.
+    EffectRule { kind: "add_hp", needs_amount: true, needs_factor: false },
+    EffectRule { kind: "add_speed", needs_amount: true, needs_factor: false },
+    EffectRule { kind: "add_radius", needs_amount: true, needs_factor: false },
+    EffectRule { kind: "add_shots", needs_amount: true, needs_factor: false },
+    EffectRule { kind: "add_interval", needs_amount: true, needs_factor: false },
 ];
 
 /// Правило по имени вида, либо None, если вид неизвестен.
@@ -150,12 +170,13 @@ impl EffectSpec {
         // Вид эффекта приходит данными, поэтому переводим известные имена,
         // а незнакомые показываем как есть — новый мод не останется без строки.
         let human = match self.kind.as_str() {
-            "damage" | "bolt_damage" => "урон",
-            "speed" | "move_speed" => "скорость",
-            "hp" | "max_hp" => "здоровье",
-            "radius" | "shot_radius" => "размер",
-            "interval" | "fire_interval" => "темп",
-            "count" | "shots" => "снаряды",
+            // Улучшения героя (add_*) и боевые эффекты (damage/slow).
+            "add_damage" | "damage" | "bolt_damage" => "урон",
+            "add_speed" | "speed" | "move_speed" => "скорость",
+            "add_hp" | "hp" | "max_hp" => "здоровье",
+            "add_radius" | "radius" | "shot_radius" => "размер выстрела",
+            "add_interval" | "interval" | "fire_interval" => "скорострельность",
+            "add_shots" | "count" | "shots" => "снаряды",
             other => other,
         };
         out.push_str(human);
