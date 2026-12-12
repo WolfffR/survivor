@@ -120,6 +120,8 @@ pub struct Battle {
     pub events: Vec<Ev>,
     pub log: Vec<String>,
     effects: HashMap<&'static str, ApplyFn>,
+    /// Ключ выбранного класса забега. None — контент без классов.
+    class_key: Option<String>,
 }
 
 impl Battle {
@@ -130,6 +132,15 @@ impl Battle {
         let mut world = World::new();
         let hero = world.spawn((Pos { x: 0, y: 0 }, Hp { cur: content.hero_hp }, Hero, Bonus { damage: 0 }));
         let effects = effect_table();
+        // Пассивки класса — те же эффекты, что и у улучшений, и применяются
+        // к герою до первого спавна: класс задаёт стартовые статы данными,
+        // а не веткой в коде.
+        let passives = content
+            .class
+            .as_ref()
+            .map(|c| (c.key.clone(), c.passives.clone()))
+            .unwrap_or_default();
+        let class_key = content.class.as_ref().map(|c| c.key.clone());
         let mut battle = Self {
             world,
             hero,
@@ -166,8 +177,15 @@ impl Battle {
             events: Vec::new(),
             log: Vec::new(),
             effects,
+            class_key,
         };
         battle.fired = vec![0; battle.waves.len()];
+        {
+            let (key, list) = passives;
+            for ef in &list {
+                battle.apply(battle.hero, ef, &key)?;
+            }
+        }
         // Волна с `at` ждёт своего тика; без `at` — старое поведение, старт сразу.
         if battle.waves[0].at.is_none() {
             battle.fired[0] = 1;
@@ -358,6 +376,11 @@ impl Battle {
         }
         out.sort();
         out
+    }
+
+    /// Ключ класса забега. None — контент его не объявляет.
+    pub fn class_key(&self) -> Option<&str> {
+        self.class_key.as_deref()
     }
 
     pub fn bonus(&self) -> i32 {

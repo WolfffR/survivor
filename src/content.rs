@@ -143,6 +143,24 @@ pub struct Upgrade {
     pub effects: Vec<EffectSpec>,
 }
 
+/// Класс: стартовые статы, набор заклинаний и пассивки. Всё — данные.
+///
+/// Поля `hp`/`speed` — ПЕРЕОПРЕДЕЛЕНИЯ, а не обязательные значения: нет поля —
+/// берётся из блока `hero`, нет и его — дефолт движка. Так один новый класс не
+/// требует правки двадцати фикстур и не ломает старые `content/*.json`.
+#[derive(Clone, Debug)]
+pub struct ClassDef {
+    pub key: String,
+    pub file: String,
+    pub hp: Option<i32>,
+    pub speed: Option<i32>,
+    /// Стартовый набор заклинаний: полные ключи `mod:id`. Пусто — активны все
+    /// заклинания контента (прежнее поведение).
+    pub spells: Vec<String>,
+    /// Пассивки, которые применяются к герою до первого спавна.
+    pub passives: Vec<EffectSpec>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Content {
     pub spells: Vec<Spell>,
@@ -162,6 +180,9 @@ pub struct Content {
     /// Нужен сейву: он хранит ключи и версии модов, а не индексы, иначе
     /// порядок загрузки меняет смысл сейва.
     pub mods: Vec<ModRef>,
+    /// Выбранный класс забега. None — старое поведение: статы из `hero`,
+    /// активны все заклинания контента.
+    pub class: Option<ClassDef>,
 }
 
 /// Один загруженный мод: ключ и версия из поля `version` его json.
@@ -368,6 +389,8 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
     let mut upgrades: HashMap<String, (Upgrade, String)> = HashMap::new();
     let mut effects: HashMap<String, (EffectSpec, String)> = HashMap::new();
     let mut spell_keys: HashMap<String, String> = HashMap::new();
+    let mut classes: HashMap<String, (ClassDef, String)> = HashMap::new();
+    let mut class_pick: Option<(String, String)> = None;
     let mut hero: Option<(i32, i32, String)> = None;
     let mut seed: Option<(u64, String)> = None;
     let mut limits = Limits::default();
@@ -521,6 +544,71 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
             }
             hero = Some((hp, speed, file.clone()));
         }
+        if let Some(v) = root.get("class") {
+            let key = v
+                .as_str()
+                .ok_or_else(|| err(file, "class", "выбор класса — строка mod:id"))?
+                .to_string();
+            if let Some((_, prev)) = &class_pick {
+                return Err(err(&format!("{prev} и {file}"), "class", "дубль ключа"));
+            }
+            class_pick = Some((key, file.clone()));
+        }
+        if let Some(list) = root.get("classes") {
+            for (i, item) in as_array(list, file, "classes")?.iter().enumerate() {
+                let key = key_of(item, file, &mod_id, i)?;
+                let hp = match item.get("hp") {
+                    None => None,
+                    Some(v) => {
+                        let n = v.as_i64().ok_or_else(|| err(file, &key, "hp класса — целое"))?;
+                        if n <= 0 {
+                            return Err(err(file, &key, "hp класса должен быть > 0"));
+                        }
+                        Some(n as i32)
+                    }
+                };
+                let speed = match item.get("speed") {
+                    None => None,
+                    Some(v) => {
+                        let n = v.as_i64().ok_or_else(|| err(file, &key, "speed класса — целое"))?;
+                        if n < 0 {
+                            return Err(err(file, &key, "speed класса не может быть отрицательным"));
+                        }
+                        Some(n as i32)
+                    }
+                };
+                let spells: Vec<String> = match item.get("spells") {
+                    None => Vec::new(),
+                    Some(v) => v
+                        .as_array()
+                        .ok_or_else(|| err(file, &key, "spells класса — массив ключей"))?
+                        .iter()
+                        .map(|k| {
+                            k.as_str()
+                                .map(|s| s.to_string())
+                                .ok_or_else(|| err(file, &key, "ключ заклинания — строка"
+                                ))
+                        })
+                        .collect::<Result<_, _>>()?,
+                };
+                let passives = parse_passives(item, file, &key)?;
+                if let Some((_, prev)) = classes.get(&key) {
+                    return Err(err(&format!("{prev} и {file}"), &key, "дубль ключа"));
+                }
+                classes.insert(
+                    key.clone(),
+                    (ClassDef {
+                        key,
+                        file: file.clone(),
+                        hp,
+                        speed,
+                        spells,
+                        passives,
+                    },
+                    file.clone()),
+                );
+            }
+        }
         if let Some(list) = root.get("effects") {
             for (i, item) in as_array(list, file, "effects")?.iter().enumerate() {
                 let key = key_of(item, file, &mod_id, i)?;
@@ -592,14 +680,50 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
         }
     }
 
+    // Класс выбран по ключу — обязан существовать, а его заклинания обязаны
+    // ссылаться на уже собранный реестр. Класс, заданный кривым ключом, —
+    // опечатка в моде, а не повод молча играть без стартового набора.
+    let class = match class_pick {
+        None => None,
+        Some((key, file)) => {
+            let (def, _) = classes.get(&key).cloned().ok_or_else(|| {
+                err(&file, &key, "класс не найден среди classes")
+            })?;
+            for spell in &def.spells {
+                if !spell_keys.contains_key(spell) {
+                    return Err(err(&def.file, &def.key, format!("битая ссылка {spell}")));
+                }
+            }
+            Some(def)
+        }
+    };
+    // Стартовый набор класса сужает список заклинаний боя. Класс без списка
+    // (или его отсутствие) оставляет прежнее поведение — все заклинания контента.
+    if let Some(c) = &class {
+        if !c.spells.is_empty() {
+            spells.retain(|s| c.spells.iter().any(|k| k == &s.key));
+        }
+    }
+    // Статы класса главнее блока hero: hero — общий дефолт мира, класс — забег.
+    let hero_hp = class
+        .as_ref()
+        .and_then(|c| c.hp)
+        .or(hero.as_ref().map(|(hp, _, _)| *hp))
+        .unwrap_or(DEFAULT_HERO_HP);
+    let hero_speed = class
+        .as_ref()
+        .and_then(|c| c.speed)
+        .or(hero.as_ref().map(|(_, speed, _)| *speed))
+        .unwrap_or(0);
+
     Ok(Content {
         spells,
         enemies: enemies.into_iter().map(|(k, (d, _))| (k, d)).collect(),
         waves,
         upgrades: upgrades.into_iter().map(|(k, (d, _))| (k, d)).collect(),
         effects: effects.into_iter().map(|(k, (d, _))| (k, d)).collect(),
-        hero_hp: hero.as_ref().map(|(hp, _, _)| *hp).unwrap_or(DEFAULT_HERO_HP),
-        hero_speed: hero.map(|(_, speed, _)| speed).unwrap_or(0),
+        hero_hp,
+        hero_speed,
         seed: seed.map(|(n, _)| n).unwrap_or(0),
         limits,
         look,
@@ -611,6 +735,7 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
             list.sort_by(|a, b| a.id.cmp(&b.id));
             list
         },
+        class,
     })
 }
 
@@ -665,6 +790,26 @@ fn parse_one_effect(ef: &Value, file: &str, key: &str, i: usize) -> Result<Effec
         factor_milli,
         ticks,
     })
+}
+
+/// Пассивки класса: поле `passives`, а не `effects`, и оно опционально.
+///
+/// Отдельное имя нужно потому, что у класса `effects` нет вовсе — класс не
+/// «применяет» эффекты по триггеру, он их имеет на старте. Пустой список —
+/// законный класс без пассивок; у заклинания и улучшения `effects` остаются
+/// обязательными: без эффектов строка не делает ничего.
+fn parse_passives(item: &Value, file: &str, key: &str) -> Result<Vec<EffectSpec>, LoadError> {
+    let Some(list) = item.get("passives") else {
+        return Ok(Vec::new());
+    };
+    let list = list
+        .as_array()
+        .ok_or_else(|| err(file, key, "passives должен быть массивом"))?;
+    let mut out = Vec::new();
+    for (i, ef) in list.iter().enumerate() {
+        out.push(parse_one_effect(ef, file, key, i)?);
+    }
+    Ok(out)
 }
 
 fn parse_effects(item: &Value, file: &str, key: &str) -> Result<Vec<EffectSpec>, LoadError> {
