@@ -1,0 +1,198 @@
+// Совместимость с Android 11 (API 30) и жизненный цикл.
+//
+// Опус (2 аккаунта, независимо) дал чек-лист. Здесь проверяем ту его часть,
+// которую можно проверить статически, а не руками на устройстве.
+//
+// Главное, что ловится: незакрытые API 31+, отсутствие разрешений, второй
+// игровой поток на один Surface, ошибки жизненного цикла.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn read(rel: &str) -> String {
+    fs::read_to_string(root().join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+}
+
+fn java_files() -> Vec<PathBuf> {
+    let dir = root().join("android/app/src/main/java/com/wolf/survivor");
+    let mut out = Vec::new();
+    for e in fs::read_dir(&dir).expect("каталог java") {
+        let p = e.expect("элемент").path();
+        if p.extension().map(|x| x == "java").unwrap_or(false) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+#[test]
+fn no_api_31_plus_calls_on_min_sdk_28() {
+    // Вызовы API 31+ (Android 12) на Android 11 дадут NoSuchMethodError
+    // в рантайме, и приложение упадёт с чёрным экраном. Проверяем те, что
+    // реально легко вставить случайно.
+    let banned = [
+        "getSystemService(LocaleManager",   // API 33
+        "registerReceiver(RECEIVER_NOT_EXPORTED", // API 33
+        "setPendingIntentBackgroundActivityStartMode", // API 34
+        "getAppPredictionServiceModule",    // API 34
+    ];
+    for f in java_files() {
+        let src = fs::read_to_string(&f).unwrap_or_default();
+        for b in banned {
+            assert!(
+                !src.contains(b),
+                "{} использует API 31+: {b} — на Android 11 будет краш",
+                f.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn install_permission_is_declared() {
+    // Без REQUEST_INSTALL_PACKAGES canRequestPackageInstalls() всегда false:
+    // кнопка «Обновить» молча не открывает установщик на Android 8+.
+    let m = read("android/app/src/main/AndroidManifest.xml");
+    assert!(
+        m.contains("android.permission.REQUEST_INSTALL_PACKAGES"),
+        "нет REQUEST_INSTALL_PACKAGES: установка обновления не заработает"
+    );
+}
+
+#[test]
+fn internet_is_declared_for_update_check() {
+    let m = read("android/app/src/main/AndroidManifest.xml");
+    assert!(m.contains("android.permission.INTERNET"));
+}
+
+#[test]
+fn only_one_loop_thread_can_exist() {
+    // Главная причина зависаний: surfaceCreated зовётся повторно (сворачивание,
+    // смена конфигурации), а старый поток не успевал выйти за join(500).
+    // Два потока рисовали в один Surface и вставали в lockCanvas.
+    let src = read("android/app/src/main/java/com/wolf/survivor/GameView.java");
+
+    // Перед запуском потока обязан быть останов старого.
+    let start_idx = src.find("\"survivor-loop\"").expect("нет запуска потока");
+    let before = &src[..start_idx];
+    assert!(
+        before.contains("stopLoop()"),
+        "поток запускается без stopLoop() — на повторном surfaceCreated будет два цикла"
+    );
+    // И останов с ожиданием, а не с тайм-аутом-надеждой.
+    assert!(
+        src.contains("t.join(2000)") || src.contains("thread.join(2000)"),
+        "stopLoop обязан дождаться выхода потока, а старый join(500) не гарантировал смерть"
+    );
+}
+
+#[test]
+fn both_surface_callbacks_stop_the_loop() {
+    let src = read("android/app/src/main/java/com/wolf/survivor/GameView.java");
+    for cb in ["surfaceDestroyed", "surfaceCreated"] {
+        let i = src.find(&format!("public void {cb}("))
+            .unwrap_or_else(|| panic!("нет {cb}"));
+        let rest = &src[i..];
+        let end = rest.find("\n    }").unwrap_or(rest.len());
+        let body = &rest[..end];
+        assert!(
+            body.contains("stopLoop()"),
+            "{cb} обязан останавливать цикл: иначе поток живёт с мёртвой поверхностью"
+        );
+    }
+}
+
+#[test]
+fn the_frame_is_not_drawn_to_a_dead_surface() {
+    let src = read("android/app/src/main/java/com/wolf/survivor/GameView.java");
+    assert!(
+        src.contains("getSurface().isValid()"),
+        "нет проверки isValid(): lockCanvas на мёртвой поверхности вешает поток"
+    );
+    assert!(
+        src.contains("unlockCanvasAndPost"),
+        "нет unlockCanvasAndPost: Surface заблокируется навсегда"
+    );
+}
+
+#[test]
+fn a_tick_error_does_not_kill_the_loop_by_accident() {
+    // Было: if (clockAdvance(...) != 0) break; — одна ошибка убивала цикл
+    // и экран застывал без причины. Теперь: считаем подряд, при трёх —
+    // останавливаемся С ПРИЧИНОЙ на экране.
+    let src = read("android/app/src/main/java/com/wolf/survivor/GameView.java");
+
+    // Ищем ЛЮБОЙ break или return из цикла внутри обработки ошибки тика.
+    // Проверка по смыслу, а не по точному тексту: прошлая версия ловила
+    // только одну формулировку и пропускала if (true) { break; }.
+    let i = src.find("int tickCode = Native.clockAdvance")
+        .expect("нет вызова clockAdvance с кодом");
+    let rest = &src[i..];
+    let end = rest.find("targetTick = out[0];").unwrap_or(rest.len());
+    // Убираем комментарии: слово "break" в пояснении — не код.
+    let block: String = rest[..end]
+        .lines()
+        .filter(|l| !l.trim().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !block.contains("break"),
+        "обработка ошибки тика снова выходит из цикла через break — экран застынет молча:\n{block}"
+    );
+    assert!(
+        block.contains("continue"),
+        "временная ошибка тика должна пропускаться, а не выходить из цикла:\n{block}"
+    );
+    assert!(
+        src.contains("failLoop("),
+        "нет failLoop: при фатальной ошибке причина не будет видна"
+    );
+}
+
+#[test]
+fn the_first_frame_after_resume_does_not_swallow_the_pause() {
+    // После паузы первый dt не должен включать всё время паузы: иначе
+    // симуляция прыгнет на десятки тиков и враги «телепортируются».
+    let src = read("android/app/src/main/java/com/wolf/survivor/GameView.java");
+    let i = src.find("void setPaused(").expect("нет setPaused");
+    let rest = &src[i..];
+    let end = rest.find("\n    }").unwrap_or(rest.len());
+    assert!(
+        rest[..end].contains("lastFrameNanos = System.nanoTime()"),
+        "setPaused обязан сбрасывать lastFrameNanos"
+    );
+}
+
+#[test]
+fn the_apk_has_both_architectures_for_android_11() {
+    // arm64 — телефон, x86_64 — эмулятор. Проверяем по build_apk.sh,
+    // потому что сам APK на этом этапе может быть ещё не собран.
+    let src = read("build_apk.sh");
+    assert!(src.contains("lib/arm64-v8a/libsurvivor.so"));
+    assert!(src.contains("lib/x86_64/libsurvivor.so"));
+    // Префикс lib/ обязателен: без него Android не найдёт .so (был такой баг).
+    assert!(
+        !src.contains("zip -q \"$BUILD/apk/unsigned.apk\" arm64-v8a/"),
+        "снова кладём .so без префикса lib/ — dlopen не найдёт библиотеку"
+    );
+}
+
+#[test]
+fn no_scoped_storage_violations() {
+    // Android 11 запрещает прямой доступ к чужим файлам. Пишем только
+    // в свои каталоги: getFilesDir, getCacheDir, getExternalFilesDir.
+    for f in java_files() {
+        let src = fs::read_to_string(&f).unwrap_or_default();
+        for bad in ["/sdcard/", "Environment.getExternalStorageDirectory"] {
+            assert!(
+                !src.contains(bad),
+                "{} пишет в общее хранилище ({bad}) — на Android 11 запрещено",
+                f.display()
+            );
+        }
+    }
+}

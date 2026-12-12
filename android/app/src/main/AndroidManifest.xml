@@ -10,6 +10,11 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- Нужно, чтобы открыть системный установщик для скачанного обновления.
+         Без этого разрешения canRequestPackageInstalls() всегда false и
+         кнопка «Обновить» на Android 8+ молча ничего не делает. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <application
         android:networkSecurityConfig="@xml/network_security_config"
         android:allowBackup="false"

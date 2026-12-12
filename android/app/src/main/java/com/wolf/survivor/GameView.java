@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.util.Log;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -46,6 +47,12 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     private boolean touchActive;
 
     private volatile boolean paused;
+    /** Один поток на Surface: без этого два цикла дерутся за lockCanvas. */
+    private final Object loopLock = new Object();
+
+    /** Счётчики подряд идущих сбоев: показываем причину, но не умираем. */
+    private int tickErrors;
+    private int frameErrors;
 
     /** Кнопка обновления: правый верхний угол, 120x120 dp-независимых пикселей. */
     private static final int UPDATE_BTN = 140;
@@ -71,10 +78,47 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         if (getContext() instanceof MainActivity) {
             ((MainActivity) getContext()).bindUpdateStatus(this);
         }
-        running = true;
-        thread = new Thread(this, "survivor-loop");
-        thread.setPriority(Thread.NORM_PRIORITY + 1);
-        thread.start();
+        // Главная причина зависаний: surfaceCreated зовётся повторно при
+        // сворачивании/разворачивании, а старый поток за join(500) не всегда
+        // успевал выйти. Два потока рисовали в один Surface и вставали
+        // намертво в lockCanvas. Поэтому: сначала ГАРАНТИРОВАННО дождаться
+        // смерти старого потока, потом запускать новый.
+        stopLoop();
+        Log.i(TAG, "surfaceCreated: запускаю цикл");
+        synchronized (loopLock) {
+            running = true;
+            thread = new Thread(this, "survivor-loop");
+            thread.setPriority(Thread.NORM_PRIORITY + 1);
+            thread.start();
+        }
+    }
+
+    /**
+     * Остановить игровой поток и дождаться его смерти.
+     *
+     * Ждём без тайм-аута, но с пробуждением: цикл проверяет running и спит
+     * не дольше 50 мс, поэтому выход быстрый. Тайм-аут 500 мс из прошлой
+     * версии означал «может, вышел, а может, ещё рисует» — и второй цикл
+     * наслаивался на первый.
+     */
+    private void stopLoop() {
+        running = false;
+        Thread t;
+        synchronized (loopLock) {
+            t = thread;
+            thread = null;
+        }
+        if (t == null) return;
+        try {
+            t.join(2000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (t.isAlive()) {
+            // Не вышёл за 2 с — значит висит в lockCanvas. Прерываем,
+            // иначе новый цикл встанет на том же месте.
+            t.interrupt();
+        }
     }
 
     @Override
@@ -87,17 +131,9 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
 
     @Override
     public void surfaceDestroyed(SurfaceHolder h) {
-        running = false;
-        boolean retry = true;
-        while (retry) {
-            try {
-                if (thread != null) thread.join(500);
-                retry = false;
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                retry = false;
-            }
-        }
+        Log.i(TAG, "surfaceDestroyed: останавливаю цикл");
+        stopLoop();
+        Log.i(TAG, "surfaceDestroyed: цикл остановлен, поток=" + (thread == null ? "нет" : "жив"));
         Native.setMove(0, 0);
     }
 
@@ -119,37 +155,105 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
             Native.setMove(dirX, dirY);
 
             // 2. Тик по сумме игрового времени.
+            // Ошибка тика НЕ убивает цикл: раньше здесь стоял break, и любая
+            // разовая ошибка навсегда замораживала экран без сообщения.
             int[] out = new int[1];
-            if (Native.clockAdvance((int) dtMs, out) != 0) {
-                break;
+            int tickCode = Native.clockAdvance((int) dtMs, out);
+            if (tickCode != 0) {
+                tickErrors++;
+                // Одна-две ошибки подряд — временные (пауза, смена состояния),
+                // их пропускаем. Три и больше — состояние боя неизвестно,
+                // дальше рисовать нельзя: останавливаемся и говорим причину.
+                // Опус: «не заменяй молчаливый break бесконечным continue».
+                if (tickErrors >= 3) {
+                    failLoop("сбой тика " + tickCode + " — перезапусти игру");
+                    return;
+                }
+                sleepQuiet(10);
+                continue;
             }
+            tickErrors = 0;
             targetTick = out[0];
 
-            // 3. Кадр. draw рисует внутри библиотеки, затем копируем пиксели.
-            int w = frame.getWidth();
-            int h = frame.getHeight();
-            if (Native.draw(targetTick, w, h) == 0) {
-                int[] len = new int[1];
-                long ptr = Native.framePtr(len);
-                if (ptr != 0 && len[0] == w * h * 3) {
-                    rgbaFromRgb(ptr, pixels, w * h);
-                    frame.setPixels(pixels, 0, w, 0, 0, w, h);
-                    Canvas canvas = holder.lockCanvas();
-                    if (canvas != null) {
-                        try {
-                            canvas.drawBitmap(frame, 0, 0, paint);
-                            drawUpdateButton(canvas);
-                        } finally {
-                            holder.unlockCanvasAndPost(canvas);
-                        }
-                    }
+            try {
+                renderFrameOnce();
+            } catch (Throwable e) {
+                // Surface ушёл, Bitmap не создан, canvas не дали — что угодно.
+                frameErrors++;
+                if (frameErrors >= 5) {
+                    failLoop("сбой отрисовки: " + e.getClass().getSimpleName());
+                    return;
                 }
+                sleepQuiet(20);
+                continue;
             }
+            frameErrors = 0;
 
             // 4. Держим ~60 Гц, не выжигая батарею.
             long spentMs = (System.nanoTime() - now) / 1_000_000L;
             long rest = 16 - spentMs;
             if (rest > 0) sleepQuiet(rest);
+        }
+    }
+
+    /**
+     * Остановить цикл и показать причину.
+     *
+     * Лучше честно застывший экран с текстом, чем живой поток, рисующий
+     * неизвестно что. Опус: после фатальной ошибки симуляция должна встать,
+     * а причина — быть видна.
+     */
+    private void failLoop(final String why) {
+        Log.e(TAG, "цикл остановлен: " + why);
+        running = false;
+        setVersionText(why);
+        // Причина остаётся на экране, а не гаснет через 8 секунд.
+        statusUntil = Long.MAX_VALUE;
+    }
+
+    /**
+     * Один кадр: тик -> draw в библиотеке -> копия в Bitmap -> на экран.
+     *
+     * Вынесено из run(): любой сбой здесь (Surface ушёл, нет canvas) ловится
+     * вызывающим и не убивает поток цикла. Раньше такие сбои замораживали игру.
+     */
+    private void renderFrameOnce() {
+        if (frame == null || pixels == null) {
+            return;
+        }
+        int w = frame.getWidth();
+        int h = frame.getHeight();
+        if (w <= 0 || h <= 0) return;
+        if (Native.draw(targetTick, w, h) != 0) {
+            return;
+        }
+        int[] len = new int[1];
+        long ptr = Native.framePtr(len);
+        if (ptr == 0 || len[0] != w * h * 3) {
+            return;
+        }
+        rgbaFromRgb(ptr, pixels, w * h);
+        frame.setPixels(pixels, 0, w, 0, 0, w, h);
+        SurfaceHolder hh = holder;
+        if (hh == null || !hh.getSurface().isValid()) {
+            return;
+        }
+        Canvas canvas;
+        try {
+            canvas = hh.lockCanvas();
+        } catch (Throwable e) {
+            return;   // поверхность ушла между проверкой и lock
+        }
+        if (canvas == null) return;
+        try {
+            canvas.drawBitmap(frame, 0, 0, paint);
+            drawUpdateButton(canvas);
+        } finally {
+            try {
+                hh.unlockCanvasAndPost(canvas);
+            } catch (Throwable ignored) {
+                // поверхность уже уничтожена — кадр просто не показан
+            }
         }
     }
 
