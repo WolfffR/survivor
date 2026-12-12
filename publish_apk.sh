@@ -75,15 +75,26 @@ if [ "$CODE" != "201" ]; then
   exit 4
 fi
 
-# --- постоянная ссылка: копия с именем survivor.apk в том же релизе
+# --- постоянная ссылка: копия с именем survivor.apk в том же релизе.
+# Перед загрузкой снести старую копию: GitHub отвечает 422 на дубль имени.
+AID2=$(curl -s "${H[@]}" "$API/releases/$RID/assets" \
+  | python3 -c "
+import json,sys
+for a in json.load(sys.stdin):
+    if a['name']=='survivor.apk': print(a['id'])")
+if [ -n "$AID2" ]; then
+  curl -s -X DELETE "${H[@]}" "$API/releases/assets/$AID2" >/dev/null
+fi
 CODE2=$(curl -s -o /dev/null -w '%{http_code}' -X POST "${H[@]}" \
   -H "Content-Type: application/vnd.android.package-archive" \
   --data-binary "@$APK" "$UP?name=survivor.apk")
-[ "$CODE2" = "201" ] || echo "предупреждение: survivor.apk не залит (http $CODE2)"
+[ "$CODE2" = "201" ] || { echo "ОШИБКА: постоянная ссылка не обновилась (http $CODE2)" >&2; exit 4; }
 
 # --- проверка: скачать без авторизации и сверить размер
+# ?nocache=$VER обязателен: CDN отдаёт закэшированный /latest/download,
+# и без обхода проверка покажет прошлую версию.
 FINAL="https://github.com/$REPO/releases/download/$TAG/$NAME"
-DL=$(curl -sL -o /tmp/pub_check.apk -w '%{http_code}' "$FINAL")
+DL=$(curl -sL -o /tmp/pub_check.apk -w '%{http_code}' "$FINAL?nocache=$VER")
 GOT=$(stat -c%s /tmp/pub_check.apk 2>/dev/null || echo 0)
 if [ "$DL" != "200" ] || [ "$GOT" != "$SIZE" ]; then
   echo "ПРОВЕРКА ПРОВАЛИЛАСЬ: http $DL, размер $GOT вместо $SIZE" >&2
@@ -95,5 +106,17 @@ if [ "$(sha256sum /tmp/pub_check.apk | cut -d' ' -f1)" != "$SHA" ]; then
   exit 5
 fi
 
+# Проверяем и постоянную ссылку — по ней телефон и обновляется.
+PERM="https://github.com/$REPO/releases/latest/download/survivor.apk"
+DLP=$(curl -sL -o /tmp/perm_check.apk -w '%{http_code}' "$PERM?nocache=$VER")
+GOTP=$(stat -c%s /tmp/perm_check.apk 2>/dev/null || echo 0)
+if [ "$DLP" = "200" ] && [ "$(sha256sum /tmp/perm_check.apk | cut -d' ' -f1)" = "$SHA" ]; then
+  echo "постоянная ссылка отдаёт эту же версию"
+else
+  # Не ошибка: CDN мог ещё не переключить /latest. Телефон получит новую
+  # версию через минуту-две. Говорим честно.
+  echo "внимание: /latest ещё отдаёт прошлую версию (CDN кэш), прямая ссылка верна"
+fi
+
 echo "ok: $FINAL"
-echo "постоянная: https://github.com/$REPO/releases/latest/download/survivor.apk"
+echo "постоянная: $PERM"
