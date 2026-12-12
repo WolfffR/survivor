@@ -81,7 +81,10 @@ SO="$PROJ/target/aarch64-linux-android/release/libsurvivor.so"
 [ -f "$SO" ] || { echo "нет libsurvivor.so, сначала build_android.sh" >&2; exit 7; }
 mkdir -p "$BUILD/lib/arm64-v8a"
 cp "$SO" "$BUILD/lib/arm64-v8a/libsurvivor.so"
-(cd "$BUILD/lib" && zip -q "$BUILD/apk/unsigned.apk" arm64-v8a/libsurvivor.so)
+# zip запускать из $BUILD, а не из $BUILD/lib: иначе в архив уходит
+# arm64-v8a/... без префикса lib/, и Android ищет .so в lib/arm64-v8a/
+# -> dlopen("libsurvivor.so") fails with "not found".
+(cd "$BUILD" && zip -q "$BUILD/apk/unsigned.apk" lib/arm64-v8a/libsurvivor.so)
 
 # x86_64 нужна только для запуска на эмуляторе: телефон её не использует,
 # но без неё проверить приложение на сервере невозможно.
@@ -89,7 +92,7 @@ SO_X86="$PROJ/target/x86_64-linux-android/release/libsurvivor.so"
 if [ -f "$SO_X86" ]; then
   mkdir -p "$BUILD/lib/x86_64"
   cp "$SO_X86" "$BUILD/lib/x86_64/libsurvivor.so"
-  (cd "$BUILD/lib" && zip -q "$BUILD/apk/unsigned.apk" x86_64/libsurvivor.so)
+  (cd "$BUILD" && zip -q "$BUILD/apk/unsigned.apk" lib/x86_64/libsurvivor.so)
   echo "в APK: arm64-v8a + x86_64 (вторая для эмулятора)"
 else
   echo "в APK только arm64-v8a (x86_64 нет: эмулятор не проверит)"
@@ -127,4 +130,9 @@ echo "$VERIFY" | grep -qE 'v2 scheme .*: true|v3 scheme .*: true' \
   || { echo "нет ни v2, ни v3 — Android 8+ не установит" >&2; exit 10; }
 unzip -l "$PROJ/survivor-debug.apk" | grep -E 'classes.dex|libsurvivor.so|AndroidManifest' || {
   echo "в APK нет обязательных файлов" >&2; exit 9; }
+# .so ОБЯЗАНА лежать под lib/<abi>/ — иначе Android не найдёт её при dlopen.
+unzip -l "$PROJ/survivor-debug.apk" | grep -q ' lib/[a-z0-9_-]*/libsurvivor.so' || {
+  echo "libsurvivor.so лежит не под lib/<abi>/ — dlopen скажет not found" >&2
+  unzip -l "$PROJ/survivor-debug.apk" | grep '\.so' >&2
+  exit 12; }
 echo "ok: $PROJ/survivor-debug.apk ($(du -h "$PROJ/survivor-debug.apk" | cut -f1))"
