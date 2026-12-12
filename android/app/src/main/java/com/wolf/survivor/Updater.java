@@ -88,8 +88,12 @@ final class Updater {
         launchInstaller(apk);
     }
 
-    /** Открыть системный установщик. Всегда с главного потока. */
-    void installOnMain(File apk) {
+    /**
+     * Запуск установщика из ЛЮБОГО потока: перекидывает на главный.
+     * Внутри уже идёт launchInstaller — раньше этот метод звал сам себя
+     * через InstallTask и зацикливался, из-за чего кнопка работала через раз.
+     */
+    void install(File apk) {
         if (apk == null || !apk.exists() || apk.length() < 100_000) {
             say("скачать не удалось");
             busy = false;
@@ -102,8 +106,24 @@ final class Updater {
             openInstallSettings();
             return;
         }
-        // startActivity из фонового потока не работает — на главный.
         main.post(new InstallTask(this, apk));
+    }
+
+    /** Уже на главном потоке: открыть установщик. */
+    void openInstallerNow(File apk) {
+        if (apk == null || !apk.exists() || apk.length() < 100_000) {
+            say("скачать не удалось");
+            busy = false;
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !activity.getPackageManager().canRequestPackageInstalls()) {
+            pendingApk = apk;
+            say("нужно разрешение — открою настройки");
+            openInstallSettings();
+            return;
+        }
+        launchInstaller(apk);
     }
 
     void openInstallSettings() {

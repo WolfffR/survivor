@@ -27,7 +27,7 @@ final class CheckTask implements Runnable {
             updater.say("есть v" + r.versionCode + ", качаю…");
             java.io.File apk = updater.download(r.apkUrl);
             updater.say("скачано, открываю установщик");
-            updater.installOnMain(apk);
+            updater.install(apk);
         } catch (Throwable e) {
             // Причина видна на экране: без неё «ничего не скачалось» —
             // это опять гадание, а не факт.

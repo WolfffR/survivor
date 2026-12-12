@@ -91,3 +91,68 @@ fn the_updater_uses_the_same_authority_as_the_manifest() {
         "в Updater нет адреса GitHub"
     );
 }
+
+#[test]
+fn the_install_path_does_not_call_itself() {
+    // Кнопка «работала через раз»: installOnMain звал сам себя через
+    // InstallTask и бесконечно клал задачи в очередь главного потока.
+    // Проверяем по исходнику, что метода, который зовёт себя, больше нет.
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("android/app/src/main/java/com/wolf/survivor/Updater.java"),
+    )
+    .expect("Updater.java читается");
+
+    // Вырезаем тело openInstallerNow и проверяем, что внутри НЕТ post(InstallTask).
+    let marker = "void openInstallerNow(";
+    let start = src.find(marker).expect("нет openInstallerNow");
+    let rest = &src[start..];
+    let end = rest.find("\n    void ").unwrap_or(rest.len());
+    let body = &rest[..end];
+    assert!(
+        !body.contains("new InstallTask"),
+        "openInstallerNow снова ставит InstallTask в очередь — это рекурсия:\n{body}"
+    );
+    assert!(
+        body.contains("launchInstaller"),
+        "openInstallerNow обязан звать launchInstaller"
+    );
+}
+
+#[test]
+fn the_on_screen_version_comes_from_the_apk_not_from_rust() {
+    // На экране было "v1" при установленной 0.65: бралась Native.version(),
+    // то есть VERSION_CODE внутри библиотеки. Версия обязана читаться
+    // из PackageInfo — это единственный источник, знающий про APK.
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("android/app/src/main/java/com/wolf/survivor/GameView.java"),
+    )
+    .expect("GameView.java читается");
+
+    assert!(
+        src.contains("getPackageInfo"),
+        "версия для экрана обязана браться из PackageInfo (манифеста APK)"
+    );
+    assert!(
+        !src.contains("\"v\" + Native.version()"),
+        "версия не должна браться из Native.version(): это VERSION_CODE библиотеки"
+    );
+}
+
+#[test]
+fn the_manifest_is_portrait() {
+    let m = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("android/app/src/main/AndroidManifest.xml"),
+    )
+    .expect("манифест читается");
+    assert!(
+        m.contains("android:screenOrientation=\"portrait\""),
+        "приложение обязано быть вертикальным"
+    );
+    assert!(
+        !m.contains("android:screenOrientation=\"landscape\""),
+        "остался landscape"
+    );
+}

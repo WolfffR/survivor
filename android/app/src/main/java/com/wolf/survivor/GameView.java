@@ -52,7 +52,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     private boolean updateTapped;
 
     /** Строка версии и статуса обновления в левом верхнем углу. */
-    private volatile String versionText = "v" + Native.version();
+    private volatile String versionText = "";
 
     public GameView(Context context) {
         super(context);
@@ -62,7 +62,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         textPaint.setColor(0xFFE0E0E0);
         textPaint.setTextSize(26f);
         textPaint.setAntiAlias(true);
-        versionText = "v" + Native.version();
+        versionText = "v" + appVersion();
         buttonPaint.setAntiAlias(true);
     }
 
@@ -210,6 +210,25 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     }
 
     /**
+     * Версия ЭТОГО APK из манифеста, а не из Rust.
+     *
+     * Раньше бралась из Native.version() — это VERSION_CODE внутри библиотеки,
+     * он равен 1 и к сборке отношения не имеет. Из-за этого на экране было
+     * "v1" при установленной 0.65.
+     */
+    private String appVersion() {
+        try {
+            android.content.pm.PackageInfo pi = getContext().getPackageManager()
+                    .getPackageInfo(getContext().getPackageName(), 0);
+            String name = pi.versionName;
+            if (name != null && name.length() > 0) return name;
+            return String.valueOf(pi.versionCode);
+        } catch (Throwable e) {
+            return "?";
+        }
+    }
+
+    /**
      * Значок кнопки обновления в правом верхнем углу.
      * Без него кнопку не найти: это полупрозрачный прямоугольник со стрелкой.
      */
@@ -230,11 +249,20 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         canvas.drawText("↓", left + size / 2 - 8, size / 2 + size * 0.16f, textPaint);
         // Версия прямо в игре: подпись под иконкой не видна, когда игра открыта.
         canvas.drawText(versionText, 16, 34, textPaint);
+        String st = statusText;
+        if (st != null && st.length() > 0 && System.currentTimeMillis() < statusUntil) {
+            canvas.drawText(st, 16, 62, textPaint);
+        }
     }
 
-    /** Показать статус обновления на экране, без диалогов и тостов. */
+    /** Статус обновления отдельной строкой: версия остаётся видимой. */
+    private volatile String statusText = "";
+    private volatile long statusUntil;
+
     void setVersionText(String t) {
-        versionText = t;
+        statusText = t;
+        // Через 8 секунд статус гаснет, версия остаётся на месте.
+        statusUntil = System.currentTimeMillis() + 8000;
     }
 
     /** Тап по углу: проверить обновление. */

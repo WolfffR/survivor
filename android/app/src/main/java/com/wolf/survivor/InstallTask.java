@@ -3,9 +3,8 @@ package com.wolf.survivor;
 /**
  * Запуск установщика на главном потоке.
  *
- * startActivity из фонового потока Android не выполняет — падает или молчит,
- * а нам нужно именно открыть системный установщик. Отдельный класс, потому
- * что d8 падает на анонимных.
+ * startActivity из фонового потока Android не выполняет, поэтому установщик
+ * открывается отсюда. Отдельный класс: d8 падает на анонимных.
  */
 final class InstallTask implements Runnable {
     private final Updater updater;
@@ -18,6 +17,6 @@ final class InstallTask implements Runnable {
 
     @Override
     public void run() {
-        updater.installOnMain(apk);
+        updater.openInstallerNow(apk);
     }
 }
