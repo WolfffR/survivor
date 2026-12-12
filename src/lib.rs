@@ -1,4 +1,5 @@
 pub mod content;
+pub mod save;
 mod ffi;
 mod render;
 mod rng;
@@ -7,7 +8,8 @@ mod sim;
 /// Версия кода — пригодится и в APK, и в тестах.
 pub const VERSION_CODE: u32 = 1;
 
-pub use content::{load_dir, load_dirs, Content, LoadError};
+pub use content::{load_dir, load_dirs, Content, LoadError, ModRef};
+pub use save::{Save, SaveError, SAVE_SCHEMA};
 pub use render::{Camera, Frame, BG, ENEMY_COLOR, HERO_COLOR, SHOT_COLOR};
 pub use rng::{sub_seed, Rng};
 pub use sim::{touching, Battle, Ev, PlayError, Status};

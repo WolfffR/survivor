@@ -153,6 +153,17 @@ pub struct Content {
     pub limits: Limits,
     /// Как выглядит игра. Только картинка: на исход боя не влияет.
     pub look: Look,
+    /// Какие моды собрались в этот контент: ключ и версия, по алфавиту.
+    /// Нужен сейву: он хранит ключи и версии модов, а не индексы, иначе
+    /// порядок загрузки меняет смысл сейва.
+    pub mods: Vec<ModRef>,
+}
+
+/// Один загруженный мод: ключ и версия из поля `version` его json.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModRef {
+    pub id: String,
+    pub version: String,
 }
 
 /// Внешний вид. Всё здесь — только для рендера.
@@ -355,6 +366,9 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
     let mut hero: Option<(i32, i32, String)> = None;
     let mut seed: Option<(u64, String)> = None;
     let mut limits = Limits::default();
+    // id -> (версия, файл). Дубль версии одного мода — ошибка: непонятно, что
+    // именно уехало в сейв.
+    let mut mods: HashMap<String, (String, String)> = HashMap::new();
     let mut look = Look::default();
 
     for (path, file) in &paths {
@@ -370,6 +384,31 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
             .and_then(|v| v.as_str())
             .unwrap_or("core")
             .to_string();
+
+        let version = match root.get("version") {
+            Some(v) => match v.as_str() {
+                Some(s) => s.to_string(),
+                None => match v.as_u64() {
+                    Some(n) => n.to_string(),
+                    None => {
+                        return Err(err(file, "version", "версия — строка или целое"));
+                    }
+                },
+            },
+            None => String::new(),
+        };
+        if let Some((prev_version, prev_file)) = mods.get(&mod_id) {
+            if prev_version != &version {
+                return Err(err(
+                    file,
+                    &mod_id,
+                    format!(
+                        "мод загружен с двумя версиями: {prev_version:?} в {prev_file} и {version:?} здесь"
+                    ),
+                ));
+            }
+        }
+        mods.insert(mod_id.clone(), (version, file.clone()));
 
         if let Some(v) = root.get("seed") {
             let n = v.as_u64().ok_or_else(|| err(file, "seed", "seed должен быть числом >= 0"))?;
@@ -559,6 +598,14 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
         seed: seed.map(|(n, _)| n).unwrap_or(0),
         limits,
         look,
+        mods: {
+            let mut list: Vec<ModRef> = mods
+                .into_iter()
+                .map(|(id, (version, _))| ModRef { id, version })
+                .collect();
+            list.sort_by(|a, b| a.id.cmp(&b.id));
+            list
+        },
     })
 }
 

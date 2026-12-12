@@ -237,6 +237,11 @@ impl Battle {
         self.limits.camera_zoom
     }
 
+    /// Числовые правила мира (для сейва и UI).
+    pub fn limits(&self) -> crate::content::Limits {
+        self.limits
+    }
+
     /// Сколько врагов сейчас живо. Только враги: у героя тоже есть Pos и Hp,
     /// но нет Tag — без него зачистка волны не наступит никогда.
     pub fn living_count(&self) -> usize {
