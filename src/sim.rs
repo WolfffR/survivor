@@ -14,6 +14,10 @@ pub enum Ev {
     Slow { spell: String, target: String },
     Kill { enemy: String },
     Pickup { xp: i32 },
+    /// С врага выпал предмет: он лежит на земле и ждёт подбора.
+    ItemDropped { item: String },
+    /// Предмет поднят и применён. `stacks` — сколько стаков стало.
+    ItemTaken { item: String, stacks: u32 },
     /// Герой перешёл на новую ступень. `level` — номер ступени с 1, `xp` —
     /// накопленный опыт в момент перехода.
     LevelUp { level: u32, xp: i64 },
@@ -58,6 +62,9 @@ struct Tag { key: String }
 #[derive(Clone)]
 struct OnHit { key: String, spec: EffectSpec }
 struct Xp { value: i32 }
+
+/// Предмет на земле: ждёт, пока герой дойдёт.
+struct ItemDrop { key: String }
 struct Hero;
 struct Bonus { damage: i32 }
 struct Shot { damage: i32, target: Entity }
@@ -316,6 +323,15 @@ pub struct Battle {
     /// здоровья не имеет знаменателя, а «здоровье +20» не отличить от
     /// лечения — игрок не видит, вырос ли запас.
     hero_hp_max: i32,
+    /// Что герой уже носит: предмет → стаки.
+    inventory: crate::items::Inventory,
+    /// Сколько врагов убито за забег. Растёт на КАЖДОЕ убийство, даже без
+    /// дропа: иначе номер сдвигается и сид перестаёт воспроизводиться.
+    kill_index: u64,
+    /// Таблицы дропа из контента: нужны в бою, чтобы ролл не ходил в контент.
+    loot_tables: std::collections::HashMap<String, crate::items::LootTable>,
+    /// Определения предметов: что даёт один стак и сколько стаков максимум.
+    items: std::collections::HashMap<String, crate::items::ItemDef>,
     /// Скорость снаряда за тик. Берётся из спелла при выстреле; поле нужно,
     /// чтобы система полёта не ходила в контент за каждым снарядом.
     projectile_speed: i32,
@@ -430,6 +446,10 @@ impl Battle {
             hero_speed,
             extra_shots: 0,
             hero_hp_max: hero_hp,
+            inventory: crate::items::Inventory::default(),
+            kill_index: 0,
+            loot_tables: content.loot,
+            items: content.items,
             projectile_speed: 6,
             interval_bonus: 0,
             hero_dir: (0, 0),
@@ -1051,6 +1071,10 @@ impl Battle {
         self.fire_intervals()?;
         self.move_hero();
         self.move_enemies();
+        // Подбор ПЕРЕД reap: reap кладёт в мир предметы этого тика, и они
+        // обязаны прожить кадр на земле. Подбор после reap поднимал их в
+        // тот же тик — при убийстве «в упор» игрок предмета не видел.
+        self.collect_items()?;
         self.reap()?;
         self.apply_contact()?;
         if self.done {
@@ -1391,6 +1415,23 @@ impl Battle {
                 .map(|d| d.xp)
                 .unwrap_or(1);
             self.world.spawn((Pos { x, y }, Xp { value: xp_value }));
+            // Номер убийства растёт ВСЕГДА, даже если дропа нет: иначе
+            // следующий враг с дропом получит чужой номер и сид поедет.
+            let kill_no = self.kill_index;
+            self.kill_index += 1;
+            let drop_def = self.enemies.get(&key).and_then(|d| d.drop.clone());
+            match crate::items::enemy_drop(drop_def.as_ref(), &self.loot_tables, self.seed, kill_no) {
+                Ok(Some(item)) => {
+                    self.world.spawn((Pos { x, y }, ItemDrop { key: item.clone() }));
+                    self.log.push(format!("тик {}: выпал предмет {item}", self.tick));
+                    self.events.push(Ev::ItemDropped { item });
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    // Битый контент не должен ронять бой: сообщаем и живём.
+                    self.log.push(format!("тик {}: дроп не считан: {e}", self.tick));
+                }
+            }
             self.world.despawn(e).ok();
             self.log.push(format!("тик {}: убит {key}", self.tick));
             self.events.push(Ev::Kill { enemy: key });
@@ -1416,6 +1457,56 @@ impl Battle {
             pos.x += sx;
             pos.y += sy;
         }
+    }
+
+    /// Поднять предметы, до которых герой дошёл.
+    ///
+    /// Сначала проверяются ВСЕ эффекты, потом применяются: предмет с одним
+    /// неизвестным эффектом не должен оставить применённым предыдущий.
+    fn collect_items(&mut self) -> Result<(), PlayError> {
+        let (hx, hy) = self.hero_pos();
+        let near: Vec<(Entity, String)> = self
+            .world
+            .query::<(&Pos, &ItemDrop)>()
+            .iter()
+            .filter(|(_, (pos, _))| {
+                (pos.x - hx).abs() <= self.limits.pickup_radius
+                    && (pos.y - hy).abs() <= self.limits.pickup_radius
+            })
+            .map(|(e, (_, d))| (e, d.key.clone()))
+            .collect();
+        for (e, key) in near {
+            let Some(def) = self.items.get(&key).cloned() else {
+                // Предмета нет в контенте — убрать с земли, иначе он висит
+                // вечно и не подбирается ни разу.
+                self.world.despawn(e).ok();
+                self.log.push(format!("предмет {key} не найден в контенте"));
+                continue;
+            };
+            let have = self.inventory.stacks(&key);
+            if have >= def.max_stacks {
+                // Потолок: предмет остаётся лежать, эффект НЕ применяется.
+                continue;
+            }
+            self.inventory.set_stacks(&key, have + 1);
+            for ef in &def.effects {
+                self.apply(self.hero, ef, &key)?;
+            }
+            self.world.despawn(e).ok();
+            self.log.push(format!("тик {}: поднят {key} (x{})", self.tick, have + 1));
+            self.events.push(Ev::ItemTaken { item: key.clone(), stacks: have + 1 });
+        }
+        Ok(())
+    }
+
+    /// Что герой носит: для экрана и тестов.
+    pub fn inventory(&self) -> Vec<(String, u32)> {
+        self.inventory.items()
+    }
+
+    /// Сколько предметов лежит на земле.
+    pub fn drops_on_ground(&self) -> usize {
+        self.world.query::<&ItemDrop>().iter().count()
     }
 
     fn collect_orbs(&mut self) -> Result<(), PlayError> {

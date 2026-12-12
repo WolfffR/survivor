@@ -316,6 +316,45 @@ pub extern "C" fn survivor_choose(key: *const std::os::raw::c_char) -> i32 {
 /// [tick, hero_hp, hero_x, hero_y, alive, pending, choice_serial].
 /// 0 при успехе, 9 если бой не открыт.
 #[no_mangle]
+/// Инвентарь текстом: `ключ:стаки` через `\0`, в конце `\0\0`.
+///
+/// Текстом, а не числами: набор предметов — это ДАННЫЕ контента, число
+/// предметов меняется модом, и фиксированный массив чисел пришлось бы
+/// расширять с каждой правкой мода. Строку экран разберёт сам.
+///
+/// Малый буфер — отрицательный ответ с нужным размером, как у меню выбора:
+/// обрезанный список предметов выглядел бы как «часть инвентаря пропала».
+#[no_mangle]
+pub extern "C" fn survivor_inventory(out: *mut u8, cap: u32) -> i32 {
+    if out.is_null() {
+        return 2;
+    }
+    let g = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    let b = match g.as_ref() {
+        Some(b) => b,
+        None => return 9,
+    };
+    let mut text = String::new();
+    for (key, stacks) in b.inventory() {
+        text.push_str(&key);
+        text.push(':');
+        text.push_str(&stacks.to_string());
+        text.push('\0');
+    }
+    text.push('\0');
+    let need = text.len();
+    if (cap as usize) < need {
+        return -(need as i32);
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(text.as_ptr(), out, need);
+    }
+    0
+}
+
 /// Полное состояние для экрана: hp, максимум hp, опыт, порог следующей
 /// ступени, уровень, тик.
 ///

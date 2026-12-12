@@ -1,12 +1,13 @@
 pub mod clock;
 pub mod content;
+pub mod items;
 pub mod save;
 pub mod ffi;
 /// JNI-мост для Android. Компилируется и на хосте: символы нужны
 /// для проверки в живой JVM, а не только для сборки под arm64.
 mod jni;
 mod render;
-mod rng;
+pub mod rng;
 mod sim;
 
 /// Версия кода — пригодится и в APK, и в тестах.
@@ -58,6 +59,10 @@ pub fn ffi_choose(key: &std::ffi::CStr) -> i32 {
 
 pub fn ffi_choose_at(serial: u64, key: &std::ffi::CStr) -> i32 {
     ffi::survivor_choose_at(serial, key.as_ptr())
+}
+
+pub fn ffi_inventory(out: &mut [u8]) -> i32 {
+    ffi::survivor_inventory(out.as_mut_ptr(), out.len() as u32)
 }
 
 pub fn ffi_hud(out: &mut [i32; 7]) -> i32 {

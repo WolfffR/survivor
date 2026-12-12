@@ -205,6 +205,30 @@ pub extern "system" fn Java_com_wolf_survivor_Native_hud(
     unsafe { write_ints(env, out, 7, |p| ffi::survivor_hud(p, 7)) }
 }
 
+/// Инвентарь строкой `ключ:стаки\0...\0`. Тот же контракт, что у меню:
+/// малый буфер — отрицательный ответ с нужным размером.
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_inventory(
+    env: *mut JNIEnv,
+    _class: jclass,
+    arr: jbyteArray,
+) -> jint {
+    unsafe {
+        if env.is_null() || arr.is_null() {
+            return -2;
+        }
+        let cap = ((**env).v1_1.GetArrayLength)(env, arr) as u32;
+        let mut is_copy: jboolean = JNI_FALSE;
+        let buf = ((**env).v1_1.GetByteArrayElements)(env, arr, &mut is_copy);
+        if buf.is_null() {
+            return -2;
+        }
+        let code = crate::ffi::survivor_inventory(buf as *mut u8, cap);
+        ((**env).v1_1.ReleaseByteArrayElements)(env, arr, buf, 0);
+        code as jint
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_wolf_survivor_Native_flags(
     env: *mut JNIEnv,

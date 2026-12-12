@@ -583,6 +583,9 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
      * полоса заново, и рост запаса не виден.
      */
     private int hpMaxSeen = 1;
+    /** Буфер инвентаря: ключ:стаки через \0. Растёт по ответу движка. */
+    private byte[] invBuf = new byte[512];
+    private String invText = "";
     private boolean hudReady;
 
     /**
@@ -643,6 +646,52 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
      * погиб. Кнопка «заново» не нужна: тап по любому месту экрана, как в
      * жанре, где правая рука и так на экране.
      */
+    /**
+     * Перечитать инвентарь строкой. Вызывается из кадра: список меняется
+     * редко, но перечитывать дешевле, чем держать второй источник правды.
+     */
+    private void refreshInventory() {
+        int code = Native.inventory(invBuf);
+        if (code < 0) {
+            // Буфер мал: движок сказал нужный размер — растим и читаем снова.
+            int need = -code;
+            if (need > 0 && need < 64 * 1024) {
+                invBuf = new byte[need];
+                Native.inventory(invBuf);
+            }
+            return;
+        }
+        if (code == 0) {
+            invText = "";
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        int start = 0;
+        for (int i = 0; i < code && i < invBuf.length; i++) {
+            if (invBuf[i] != 0) {
+                continue;
+            }
+            if (i == start) {
+                break;
+            }
+            String entry = new String(invBuf, start, i - start,
+                    java.nio.charset.StandardCharsets.UTF_8);
+            int colon = entry.indexOf(':');
+            if (colon > 0) {
+                String key = entry.substring(0, colon);
+                // Хвост после ':' в ключе — имя предмета автора мода.
+                int slash = Math.max(key.lastIndexOf(':'), key.lastIndexOf('/'));
+                String name = slash >= 0 ? key.substring(slash + 1) : key;
+                if (sb.length() > 0) {
+                    sb.append("   ");
+                }
+                sb.append(name).append(" x").append(entry.substring(colon + 1));
+            }
+            start = i + 1;
+        }
+        invText = sb.toString();
+    }
+
     private void drawDeathScreen(Canvas canvas) {
         if (!runOver) {
             return;
@@ -705,6 +754,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         if (hpMax > hpMaxSeen) {
             hpMaxSeen = hpMax;
         }
+        refreshInventory();
 
         float w = getWidth();
         float barW = w * 0.42f;
@@ -737,6 +787,16 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         canvas.drawRoundRect(x0 - 4, y1 - 4, x0 + barW + 4, y1 + xpH + 4, 6f, 6f, barBg);
         if (xpFrac > 0f) {
             canvas.drawRoundRect(x0, y1, x0 + barW * xpFrac, y1 + xpH, 4f, 4f, barXp);
+        }
+
+        // ── предметы строкой под полосами ──
+        // Ключи `mod:id` игроку показывать нельзя, поэтому выводим только
+        // последнюю часть ключа и число стаков: «stone x3». Полный ключ нужен
+        // модам, а не человеку.
+        if (invText.length() > 0) {
+            hudPaint.setTextSize(28f);
+            canvas.drawText(invText, x0, y1 + xpH + 40f, hudPaint);
+            hudPaint.setTextSize(34f);
         }
 
         // ── уровень и время справа ──

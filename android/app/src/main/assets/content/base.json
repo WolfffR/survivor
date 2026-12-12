@@ -34,7 +34,11 @@
       "speed": 2,
       "damage": 2,
       "contact_every": 75,
-      "xp": 2
+      "xp": 2,
+      "drop": {
+        "table": "base:common",
+        "chance": 180
+      }
     }
   ],
   "waves": [
@@ -257,6 +261,71 @@
         {
           "kind": "add_damage",
           "amount": 8
+        }
+      ]
+    }
+  ],
+  "items": [
+    {
+      "id": "stone",
+      "max_stacks": 5,
+      "effects": [
+        {
+          "kind": "add_damage",
+          "amount": 3
+        }
+      ]
+    },
+    {
+      "id": "heart",
+      "max_stacks": 4,
+      "effects": [
+        {
+          "kind": "add_hp",
+          "amount": 15
+        }
+      ]
+    },
+    {
+      "id": "feather",
+      "max_stacks": 8,
+      "effects": [
+        {
+          "kind": "add_speed",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "eye",
+      "max_stacks": 3,
+      "effects": [
+        {
+          "kind": "add_shots",
+          "amount": 1
+        }
+      ]
+    }
+  ],
+  "loot": [
+    {
+      "id": "common",
+      "entries": [
+        {
+          "item": "base:stone",
+          "weight": 40
+        },
+        {
+          "item": "base:heart",
+          "weight": 30
+        },
+        {
+          "item": "base:feather",
+          "weight": 22
+        },
+        {
+          "item": "base:eye",
+          "weight": 8
         }
       ]
     }

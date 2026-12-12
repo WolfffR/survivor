@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::items::{DropDef, ItemDef, LootTable};
+
 /// Список видов эффектов для валидации контента. Обязан совпадать с
 /// EFFECT_RULES: расхождение значит, что вид есть в правилах, но его
 /// отвергнут при загрузке (или наоборот).
@@ -234,6 +236,9 @@ pub struct EnemyDef {
     /// Без этого поля враг бьёт 60 раз в секунду: при уроне 3 и трёх врагах
     /// рядом это 540 урона в секунду и смерть за треть секунды.
     pub contact_every: u32,
+    /// С какого шанса и из какой таблицы с этого врага падает предмет.
+    /// Нет поля — не падает ничего, прежнее поведение.
+    pub drop: Option<DropDef>,
     /// Сколько опыта даёт убийство этого врага. Нет поля — 1 (как было).
     pub xp: i32,
     /// Как этот враг ходит. Нет поля `brain` — `Chase`, прежнее поведение.
@@ -330,6 +335,10 @@ pub struct Content {
     pub enemies: HashMap<String, EnemyDef>,
     pub waves: Vec<Wave>,
     pub upgrades: HashMap<String, Upgrade>,
+    /// Предметы: пассивные наборы эффектов со стаками. Ключи `mod:id`.
+    pub items: HashMap<String, ItemDef>,
+    /// Таблицы дропа по имени: «предмет + целый вес».
+    pub loot: HashMap<String, LootTable>,
     pub effects: HashMap<String, EffectSpec>,
     /// Статы героя БЕЗ класса: из блока `hero` или дефолт движка.
     /// Класс их переопределяет при сборке боя (`stats_for`), а не при
@@ -609,6 +618,8 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
     let mut waves = Vec::new();
     let mut wave_files: HashMap<String, String> = HashMap::new();
     let mut upgrades: HashMap<String, (Upgrade, String)> = HashMap::new();
+    let mut items: HashMap<String, (ItemDef, String)> = HashMap::new();
+    let mut loot: HashMap<String, (LootTable, String)> = HashMap::new();
     let mut effects: HashMap<String, (EffectSpec, String)> = HashMap::new();
     let mut spell_keys: HashMap<String, String> = HashMap::new();
     let mut classes: HashMap<String, (ClassDef, String)> = HashMap::new();
@@ -901,6 +912,24 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
                 upgrades.insert(up.key.clone(), (up, file.clone()));
             }
         }
+        if let Some(list) = root.get("items") {
+            for (i, item) in as_array(list, file, "items")?.iter().enumerate() {
+                let def = parse_item(item, file, &mod_id, i)?;
+                if let Some((_, prev)) = items.get(&def.key) {
+                    return Err(err(&format!("{prev} и {file}"), &def.key, "дубль ключа"));
+                }
+                items.insert(def.key.clone(), (def, file.clone()));
+            }
+        }
+        if let Some(list) = root.get("loot") {
+            for (i, item) in as_array(list, file, "loot")?.iter().enumerate() {
+                let (key, table) = parse_loot(item, file, &mod_id, i)?;
+                if let Some((_, prev)) = loot.get(&key) {
+                    return Err(err(&format!("{prev} и {file}"), &key, "дубль ключа"));
+                }
+                loot.insert(key, (table, file.clone()));
+            }
+        }
         if let Some(list) = root.get("levels") {
             for (i, item) in as_array(list, file, "levels")?.iter().enumerate() {
                 let key = format!("levels #{i}");
@@ -980,6 +1009,8 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
         enemies: enemies.into_iter().map(|(k, (d, _))| (k, d)).collect(),
         waves,
         upgrades: upgrades.into_iter().map(|(k, (d, _))| (k, d)).collect(),
+        items: items.into_iter().map(|(k, (d, _))| (k, d)).collect(),
+        loot: loot.into_iter().map(|(k, (d, _))| (k, d)).collect(),
         effects: effects.into_iter().map(|(k, (d, _))| (k, d)).collect(),
         hero_hp,
         hero_speed,
@@ -1103,6 +1134,74 @@ fn parse_passives(item: &Value, file: &str, key: &str) -> Result<Vec<EffectSpec>
         out.push(parse_one_effect(ef, file, key, i)?);
     }
     Ok(out)
+}
+
+/// Дроп у врага: `"drop": {"table": "common", "chance": 250}`.
+///
+/// `chance` в тысячных: 250 = 25%. Тысячные, а не проценты, потому что 1%
+/// и 0.1% — разные вещи, а целыми процентами 0.1% не выразить.
+fn parse_drop(item: &Value, file: &str, key: &str) -> Result<Option<DropDef>, LoadError> {
+    let Some(raw) = item.get("drop") else {
+        return Ok(None);
+    };
+    let table = raw
+        .get("table")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| err(file, key, "drop без table"))?;
+    let chance = raw
+        .get("chance")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| err(file, key, "drop без chance"))?;
+    if chance > 1000 {
+        return Err(err(file, key, "drop.chance вне 0..=1000"));
+    }
+    Ok(Some(DropDef {
+        table: table.to_string(),
+        chance_milli: chance as u16,
+    }))
+}
+
+/// Предмет: `{"id": "ring", "effects": [...], "max_stacks": 3}`.
+///
+/// Эффекты — те же, что у улучшений: второй реестр эффектов был бы второй
+/// правдой, и «предмет лечит» пришлось бы писать заново.
+fn parse_item(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<ItemDef, LoadError> {
+    let key = key_of(item, file, mod_id, index)?;
+    let max_stacks = item.get("max_stacks").and_then(|v| v.as_u64()).unwrap_or(1);
+    if max_stacks == 0 {
+        return Err(err(file, &key, "max_stacks обязан быть > 0, иначе предмет бесполезен"));
+    }
+    Ok(ItemDef {
+        effects: parse_effects(item, file, &key)?,
+        max_stacks: max_stacks.min(u32::MAX as u64) as u32,
+        key,
+    })
+}
+
+/// Таблица дропа: `{"id": "common", "entries": [{"item": "m:ring", "weight": 3}]}`.
+fn parse_loot(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<(String, LootTable), LoadError> {
+    let key = key_of(item, file, mod_id, index)?;
+    let list = item
+        .get("entries")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| err(file, &key, "нет entries"))?;
+    let mut entries = Vec::new();
+    for entry in list {
+        let item_key = entry
+            .get("item")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| err(file, &key, "entry без item"))?;
+        let weight = entry
+            .get("weight")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| err(file, &key, "entry без weight"))?;
+        if weight > u32::MAX as u64 {
+            return Err(err(file, &key, "weight слишком велик"));
+        }
+        entries.push((item_key.to_string(), weight as u32));
+    }
+    let table = LootTable::new(entries).map_err(|e| err(file, &key, e))?;
+    Ok((key, table))
 }
 
 fn parse_effects(item: &Value, file: &str, key: &str) -> Result<Vec<EffectSpec>, LoadError> {
@@ -1235,6 +1334,7 @@ fn parse_enemy(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<E
         return Err(err(file, &key, "damage не может быть отрицательным"));
     }
     let brain = parse_brain(item, file, &key)?;
+    let drop = parse_drop(item, file, &key)?;
     Ok(EnemyDef {
         key,
         file: file.to_string(),
@@ -1251,6 +1351,7 @@ fn parse_enemy(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<E
             .unwrap_or(1)
             .max(1),
         xp: item.get("xp").and_then(|v| v.as_i64()).unwrap_or(1) as i32,
+        drop,
         brain,
     })
 }
