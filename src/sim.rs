@@ -972,13 +972,19 @@ impl Battle {
         Ok(())
     }
 
+    /// Ближайший к ГЕРОЮ живой враг. Расстояние считается от позиции героя,
+    /// а не от начала координат: как только герой поехал, `pos.x² + pos.y²`
+    /// выбирает врага, ближайшего к центру мира, и болт улетает в пустоту.
     fn nearest_living(&self) -> Option<Entity> {
+        let (hx, hy) = self.hero_pos();
         let mut best: Option<(Entity, i64)> = None;
         for (e, (hp, pos)) in self.world.query::<(&Tag, &Hp, &Pos)>().iter().map(|(e, (_, hp, pos))| (e, (hp, pos))) {
             if hp.cur <= 0 {
                 continue;
             }
-            let d = (pos.x as i64) * (pos.x as i64) + (pos.y as i64) * (pos.y as i64);
+            let dx = (pos.x - hx) as i64;
+            let dy = (pos.y - hy) as i64;
+            let d = dx * dx + dy * dy;
             if best.map(|(_, bd)| d < bd).unwrap_or(true) {
                 best = Some((e, d));
             }
