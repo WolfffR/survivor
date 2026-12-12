@@ -292,6 +292,10 @@ pub struct Limits {
     /// Мировых единиц на пиксель экрана. Меняется из JSON: на большом экране
     /// нужно видеть больше мира, на маленьком — меньше.
     pub camera_zoom: f32,
+    /// Где спавнятся враги: внутренний и внешний радиус кольца вокруг героя.
+    /// Раньше было 70_000..95_000 в коде и мод не мог выбрать свою арену.
+    pub spawn_inner: i32,
+    pub spawn_outer: i32,
 }
 
 impl Default for Limits {
@@ -304,6 +308,8 @@ impl Default for Limits {
             max_effects_per_spell: 32,
             choice_count: 3,
             camera_zoom: 0.0008,
+            spawn_inner: 70_000,
+            spawn_outer: 95_000,
         }
     }
 }
@@ -396,6 +402,15 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
             lim!("max_spawn", max_spawn, u32, 1);
             lim!("max_effects_per_spell", max_effects_per_spell, u32, 1);
             lim!("choice_count", choice_count, u32, 1);
+            lim!("spawn_inner", spawn_inner, i32, 0);
+            lim!("spawn_outer", spawn_outer, i32, 0);
+            if limits.spawn_outer < limits.spawn_inner {
+                return Err(err(
+                    file,
+                    "limits.spawn_outer",
+                    "внешний радиус не может быть меньше внутреннего",
+                ));
+            }
             if let Some(v) = l.get("camera_zoom") {
                 let n = v.as_f64().ok_or_else(|| err(file, "limits.camera_zoom", "должно быть числом"))?;
                 if !(n > 0.0) {

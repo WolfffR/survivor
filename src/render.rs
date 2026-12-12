@@ -12,9 +12,6 @@ pub const HERO_COLOR: [u8; 3] = [80, 200, 255];
 pub const ENEMY_COLOR: [u8; 3] = [230, 80, 70];
 pub const SHOT_COLOR: [u8; 3] = [255, 210, 80];
 
-pub const HERO_RADIUS: i32 = 6;
-pub const ENEMY_RADIUS: i32 = 5;
-pub const SHOT_RADIUS: i32 = 2;
 
 /// Камера: какая мировая точка попадает в центр кадра.
 #[derive(Clone, Copy, Debug)]
@@ -123,14 +120,6 @@ impl Frame {
         }
         let i = ((y as u32 * self.width + x as u32) * 3) as usize;
         [self.pixels[i], self.pixels[i + 1], self.pixels[i + 2]]
-    }
-
-    fn put(&mut self, x: i32, y: i32, color: [u8; 3]) {
-        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
-            return;
-        }
-        let i = ((y as u32 * self.width + x as u32) * 3) as usize;
-        self.pixels[i..i + 3].copy_from_slice(&color);
     }
 
     /// Залить горизонтальный отрезок строки `y` от `x0` до `x1` включительно.

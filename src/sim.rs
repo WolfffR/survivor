@@ -5,7 +5,6 @@ use hecs::{Entity, World};
 use crate::content::{Content, EffectSpec, EnemyDef, Spell, Trigger, Upgrade};
 use crate::rng::{sub_seed, Rng};
 
-const PICKUP_RADIUS_DEFAULT: i32 = 100_000;
 const CONTACT_RADIUS_DEFAULT: i32 = 1_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -774,10 +773,19 @@ impl Battle {
                 } else {
                     let angle =
                         spawn_rng.range(0, 3600) as f32 * 0.1 * std::f32::consts::PI / 180.0;
-                    let radius = spawn_rng.range(70_000, 95_000);
+                    let radius = if self.limits.spawn_outer > self.limits.spawn_inner {
+                        spawn_rng.range(self.limits.spawn_inner, self.limits.spawn_outer)
+                    } else {
+                        self.limits.spawn_inner
+                    };
+                    // Номер врага не должен влиять на радиус — иначе последние
+                    // враги уезжают внутрь кольца. Разносим их углом, а радиус
+                    // оставляем в пределах кольца как выбрал сид.
+                    let drift = (n as f32) * 0.618_f32;
+                    let a = angle + drift;
                     Pos {
-                        x: (radius as f32 * angle.cos()) as i32,
-                        y: (radius as f32 * angle.sin()) as i32 + n * 1_000,
+                        x: (radius as f32 * a.cos()) as i32,
+                        y: (radius as f32 * a.sin()) as i32,
                     }
                 };
                 let hp = Hp { cur: def.hp };
