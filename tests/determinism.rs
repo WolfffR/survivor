@@ -135,7 +135,7 @@ fn ffi_render_is_reproducible_for_a_seed() {
     let dir = scratch("ffi-seed");
     fs::write(
         dir.join("c.json"),
-        r#"{"mod":"core","seed":999,"hero":{"hp":100,"speed":0},
+        r#"{"mod":"core","seed":999,"hero":{"hp":100,"speed":1},
             "enemies":[{"id":"slime","hp":1000,"speed":0}],
             "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":2}]}]}"#,
     )

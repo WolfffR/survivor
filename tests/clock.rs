@@ -247,7 +247,7 @@ fn a_loaded_battle_keeps_its_clock_at_the_saved_tick() {
     let d = scratch("reload");
     fs::write(
         d.join("c.json"),
-        r#"{"mod":"core","hero":{"hp":100000,"speed":0},"limits":{"tick_hz":60},
+        r#"{"mod":"core","hero":{"hp":100000,"speed":1},"limits":{"tick_hz":60},
             "enemies":[{"id":"slime","hp":100000,"speed":0}],
             "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":1}]}]}"#,
     )
