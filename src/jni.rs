@@ -1,0 +1,320 @@
+//! JNI-мост: то, что Java видит как `native`-методы `com.wolf.survivor.Native`.
+//!
+//! Зачем отдельный файл: `survivor_*` — это C-ABI, а `Native.java` объявляет
+//! JNI-методы, которые JVM ищет по имени `Java_<пакет>_<класс>_<метод>`.
+//! Без этих символов `System.loadLibrary` проходит, а первый же вызов падает
+//! `UnsatisfiedLinkError` — APK собирается, подписывается и не работает.
+//! Так и было до этого файла: в `.so` не было ни одного JNI-символа.
+//!
+//! Раскладку таблицы JNIEnv берём из `jni-sys` (`JNINativeInterface_` —
+//! union по версиям API; `GetStringUTFChars`, `GetArrayLength` и работа с
+//! массивами есть уже в 1.1, поэтому читаем через `v1_1`), а не пишем руками: первая
+//! версия этого файла описывала слоты сама и падала SIGSEGV внутри libc на
+//! первом же `enemyCount` — слот читался не по тому смещению. Опасный код
+//! без проверки смещений не пишется.
+//!
+//! Здесь только разбор аргументов JNI и вызов уже проверенных `survivor_*`.
+//! Логики игры нет: она в sim/content/render.
+
+use std::ffi::{c_char, CStr, CString};
+use std::ptr;
+
+use jni_sys::{jboolean, jbyteArray, jclass, jint, jintArray, jlong, jstring, JNIEnv, JNI_FALSE};
+
+use crate::ffi;
+
+/// Строка из Java. `None` — null или битый UTF-8: вызывающий отдаёт свой код.
+unsafe fn get_string(env: *mut JNIEnv, s: jstring) -> Option<String> {
+    if s.is_null() || env.is_null() {
+        return None;
+    }
+    let mut is_copy: jboolean = JNI_FALSE;
+    let p = ((**env).v1_1.GetStringUTFChars)(env, s, &mut is_copy);
+    if p.is_null() {
+        return None;
+    }
+    let out = CStr::from_ptr(p).to_str().ok().map(|v| v.to_string());
+    ((**env).v1_1.ReleaseStringUTFChars)(env, s, p);
+    out
+}
+
+unsafe fn cstring(s: Option<String>) -> Option<CString> {
+    s.and_then(|v| CString::new(v).ok())
+}
+
+/// Прогнать замыкание с C-строкой; пустой/битый путь — код 2, без паники
+/// на границе C.
+unsafe fn with_path<F>(env: *mut JNIEnv, s: jstring, f: F) -> jint
+where
+    F: FnOnce(*const c_char) -> jint,
+{
+    match cstring(get_string(env, s)) {
+        Some(c) => f(c.as_ptr()),
+        None => 2,
+    }
+}
+
+/// Скопировать буфер библиотеки в `int[]` Java. `None` — массив мал.
+unsafe fn write_ints<F>(env: *mut JNIEnv, out: jintArray, need: i32, fill: F) -> jint
+where
+    F: FnOnce(*mut i32) -> jint,
+{
+    if out.is_null() || env.is_null() {
+        return 2;
+    }
+    if ((**env).v1_1.GetArrayLength)(env, out) < need {
+        return 2;
+    }
+    let mut is_copy: jboolean = JNI_FALSE;
+    let p = ((**env).v1_1.GetIntArrayElements)(env, out, &mut is_copy);
+    if p.is_null() {
+        return 2;
+    }
+    let code = fill(p);
+    // 0 = скопировать обратно и освободить временную копию.
+    ((**env).v1_1.ReleaseIntArrayElements)(env, out, p, 0);
+    code
+}
+
+// --- версия, загрузка, сброс ---
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_version(
+    _env: *mut JNIEnv,
+    _class: jclass,
+) -> jint {
+    ffi::survivor_version() as jint
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_open(
+    env: *mut JNIEnv,
+    _class: jclass,
+    dir: jstring,
+) -> jint {
+    unsafe { with_path(env, dir, |p| ffi::survivor_open(p)) }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_reset(_env: *mut JNIEnv, _class: jclass) {
+    ffi::survivor_reset();
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_enemyCount(
+    env: *mut JNIEnv,
+    _class: jclass,
+    dir: jstring,
+) -> jint {
+    unsafe { with_path(env, dir, |p| ffi::survivor_enemy_count(p)) }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_renderFrame(
+    env: *mut JNIEnv,
+    _class: jclass,
+    dir: jstring,
+    out: jstring,
+    tick: jint,
+    width: jint,
+    height: jint,
+) -> jint {
+    unsafe {
+        let Some(d) = cstring(get_string(env, dir)) else { return 2 };
+        let Some(o) = cstring(get_string(env, out)) else { return 3 };
+        ffi::survivor_render_frame(d.as_ptr(), o.as_ptr(), tick as u32, width as u32, height as u32)
+    }
+}
+
+// --- ввод ---
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_setMove(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    dx: jint,
+    dy: jint,
+) -> jint {
+    ffi::survivor_set_move(dx, dy)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_choose(
+    env: *mut JNIEnv,
+    _class: jclass,
+    key: jstring,
+) -> jint {
+    unsafe { with_path(env, key, |p| ffi::survivor_choose(p)) }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_chooseAt(
+    env: *mut JNIEnv,
+    _class: jclass,
+    serial: jlong,
+    key: jstring,
+) -> jint {
+    unsafe { with_path(env, key, |p| ffi::survivor_choose_at(serial as u64, p)) }
+}
+
+/// Пауза — не команда, а состояние: `jboolean` приходит как 0/1.
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_setPaused(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    paused: jboolean,
+) -> jint {
+    ffi::survivor_set_paused(if paused { 1 } else { 0 })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_setInputBlocked(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    blocked: jboolean,
+) -> jint {
+    ffi::survivor_set_input_blocked(if blocked { 1 } else { 0 })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_focus(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    gained: jboolean,
+) -> jint {
+    ffi::survivor_focus(if gained { 1 } else { 0 })
+}
+
+// --- состояние ---
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_state(
+    env: *mut JNIEnv,
+    _class: jclass,
+    out: jintArray,
+) -> jint {
+    unsafe { write_ints(env, out, 7, |p| ffi::survivor_state(p, 7)) }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_flags(
+    env: *mut JNIEnv,
+    _class: jclass,
+    out: jintArray,
+) -> jint {
+    unsafe { write_ints(env, out, 2, |p| ffi::survivor_flags(p, 2)) }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_choiceOptions(
+    env: *mut JNIEnv,
+    _class: jclass,
+    buf: jbyteArray,
+    sep: u16,
+) -> jint {
+    unsafe {
+        if buf.is_null() || env.is_null() {
+            return 0;
+        }
+        let cap = ((**env).v1_1.GetArrayLength)(env, buf);
+        if cap <= 0 {
+            return 0;
+        }
+        let mut is_copy: jboolean = JNI_FALSE;
+        let p = ((**env).v1_1.GetByteArrayElements)(env, buf, &mut is_copy);
+        if p.is_null() {
+            return 0;
+        }
+        let n = ffi::survivor_choice_options(p as *mut c_char, cap as u32, sep as u8 as c_char);
+        ((**env).v1_1.ReleaseByteArrayElements)(env, buf, p, 0);
+        n as jint
+    }
+}
+
+/// `long` в Java — знаковый i64; указатель укладывается в него как есть.
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_framePtr(
+    env: *mut JNIEnv,
+    _class: jclass,
+    out_len: jintArray,
+) -> jlong {
+    unsafe {
+        let mut len = 0u32;
+        let p = ffi::survivor_frame_ptr(&mut len);
+        if !out_len.is_null() && !env.is_null()
+            && ((**env).v1_1.GetArrayLength)(env, out_len) >= 1
+        {
+            let mut is_copy: jboolean = JNI_FALSE;
+            let q = ((**env).v1_1.GetIntArrayElements)(env, out_len, &mut is_copy);
+            if !q.is_null() {
+                ptr::write(q, len as jint);
+                ((**env).v1_1.ReleaseIntArrayElements)(env, out_len, q, 0);
+            }
+        }
+        p as usize as jlong
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_renderRgb(
+    env: *mut JNIEnv,
+    _class: jclass,
+    out: jbyteArray,
+    tick: jint,
+    width: jint,
+    height: jint,
+) -> jint {
+    unsafe {
+        if out.is_null() || env.is_null() {
+            return 2;
+        }
+        let cap = ((**env).v1_1.GetArrayLength)(env, out);
+        if cap <= 0 {
+            return 2;
+        }
+        let mut is_copy: jboolean = JNI_FALSE;
+        let p = ((**env).v1_1.GetByteArrayElements)(env, out, &mut is_copy);
+        if p.is_null() {
+            return 2;
+        }
+        let code = ffi::survivor_render_rgb(p as *mut u8, cap as u32, tick as u32, width as u32, height as u32);
+        ((**env).v1_1.ReleaseByteArrayElements)(env, out, p, 0);
+        code
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_draw(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    tick: jint,
+    width: jint,
+    height: jint,
+) -> jint {
+    ffi::survivor_draw(tick as u32, width as u32, height as u32)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_runTo(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    tick: jint,
+) -> jint {
+    ffi::survivor_run_to(tick as u32)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_bonus(
+    _env: *mut JNIEnv,
+    _class: jclass,
+) -> jint {
+    ffi::survivor_bonus()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_killAll(
+    _env: *mut JNIEnv,
+    _class: jclass,
+) -> jint {
+    ffi::survivor_kill_all()
+}

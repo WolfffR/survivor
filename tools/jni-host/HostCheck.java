@@ -1,0 +1,112 @@
+import com.wolf.survivor.Native;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+/**
+ * Проверка JNI-моста в живой JVM на хосте, тем же Native.java, что уедет в APK.
+ * Не Android: Activity и assets недоступны, поэтому контент берём из каталога
+ * проекта. Всё остальное — настоящий JNI.
+ */
+public class HostCheck {
+    static int failed = 0;
+
+    static void check(String what, boolean ok) {
+        System.out.println((ok ? "ok   " : "FAIL ") + what);
+        if (!ok) failed++;
+    }
+
+    public static void main(String[] args) throws Exception {
+        String content = args[0];
+
+        int v = Native.version();
+        check("version() > 0 -> " + v, v > 0);
+
+        int n = Native.enemyCount(content);
+        check("enemyCount() считает врагов: " + n, n >= 0);
+
+        int open = Native.open(content);
+        check("open() вернул 0", open == 0);
+
+        int[] st = new int[7];
+        check("state() вернул 0", Native.state(st) == 0);
+        check("state[0] = номер тика 0, получили " + st[0], st[0] == 0);
+        check("state[1] = hp героя > 0, получили " + st[1], st[1] > 0);
+
+        check("setMove(1,0) -> 0", Native.setMove(1, 0) == 0);
+        check("runTo(5) -> 0", Native.runTo(5) == 0);
+        Native.state(st);
+        check("герой сдвинулся по x на " + st[2], st[2] > 0);
+        check("state[0] = 5, получили " + st[0], st[0] == 5);
+
+        check("setMove(2,0) отвергнут кодом 10", Native.setMove(2, 0) == 10);
+
+        // Пауза: тик не идёт, флаг виден через flags().
+        check("setPaused(true) -> 0", Native.setPaused(true) == 0);
+        int[] fl = new int[2];
+        check("flags() вернул 0", Native.flags(fl) == 0);
+        check("flags[0] = пауза 1, получили " + fl[0], fl[0] == 1);
+        int before;
+        Native.state(st);
+        before = st[0];
+        Native.runTo(50);
+        Native.state(st);
+        check("на паузе тик не сдвинулся: было " + before + ", стало " + st[0], st[0] == before);
+        check("пауза не закрыла ввод: setMove -> 0", Native.setMove(0, 1) == 0);
+        check("setPaused(false) -> 0", Native.setPaused(false) == 0);
+
+        // Блок ввода: свой код 14, бой при этом идёт.
+        check("setInputBlocked(true) -> 0", Native.setInputBlocked(true) == 0);
+        check("ввод закрыт -> 14, получили " + Native.setMove(1, 0), Native.setMove(1, 0) == 14);
+        Native.state(st);
+        before = st[0];
+        Native.runTo(before + 2);
+        Native.state(st);
+        check("бой при закрытом вводе шёл: тик " + before + " -> " + st[0], st[0] == before + 2);
+
+        // Фокус: потеря закрывает ввод и не роняет бой.
+        check("setInputBlocked(false) -> 0", Native.setInputBlocked(false) == 0);
+        check("focus(false) -> 0", Native.focus(false) == 0);
+        check("после потери фокуса ввод закрыт", Native.setMove(1, 0) == 14);
+        check("focus(true) -> 0", Native.focus(true) == 0);
+        check("после возврата фокуса ввод открыт", Native.setMove(1, 0) == 0);
+
+        // Выбор улучшения: убиваем врагов и доводим до зачистки.
+        Native.setMove(0, 0);
+        check("killAll() -> 0", Native.killAll() == 0);
+        Native.runTo(before + 6);
+        Native.state(st);
+        byte[] buf = new byte[256];
+        int len = Native.choiceOptions(buf, ',');
+        check("choiceOptions вернул длину > 0: " + len, len > 0);
+        String opts = new String(buf, 0, Math.max(len, 0), "UTF-8");
+        check("в предложении есть ключ: " + opts, opts.contains(":"));
+
+        // Рендер в кадр с копией — проверяем, что буфер реально заполнен.
+        int w = 96, h = 64;
+        byte[] rgb = new byte[w * h * 3];
+        int code = Native.renderRgb(rgb, st[0], w, h);
+        check("renderRgb -> 0, получили " + code, code == 0);
+        boolean nonEmpty = false;
+        for (byte b : rgb) if (b != 0) { nonEmpty = true; break; }
+        check("кадр не пустой", nonEmpty);
+
+        int[] lenOut = new int[1];
+        long ptr = Native.framePtr(lenOut);
+        check("framePtr дал адрес и длину " + lenOut[0], ptr != 0 && lenOut[0] == rgb.length);
+
+        // PNG-путь: файл действительно появляется.
+        File png = File.createTempFile("survivor-jni", ".png");
+        int rc = Native.renderFrame(content, png.getAbsolutePath(), 2, 80, 48);
+        check("renderFrame -> 0, получили " + rc, rc == 0);
+        check("PNG создан и не пуст: " + png.length() + " байт", png.length() > 0);
+
+        Native.reset();
+        check("после reset() state() -> 9 (боя нет)", Native.state(st) == 9);
+
+        System.out.println(failed == 0 ? "\nВСЁ ЗЕЛЁНОЕ" : "\nПРОВАЛОВ: " + failed);
+        System.exit(failed == 0 ? 0 : 1);
+    }
+}

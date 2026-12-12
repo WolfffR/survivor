@@ -56,4 +56,27 @@ if [ -d "$STUB" ]; then
     echo "символы: все разрешаются в API $API"
 fi
 
+# JNI: каждый `native`-метод Native.java обязан иметь символ Java_<класс>_<метод>.
+# Без этой проверки .so экспортировала только C-ABI: APK собиралась и
+# подписывалась, а первый же вызов на телефоне падал UnsatisfiedLinkError.
+JAVA_SRC="$PROJ/android/app/src/main/java/com/wolf/survivor/Native.java"
+[ -f "$JAVA_SRC" ] || { echo "нет $JAVA_SRC" >&2; exit 7; }
+SYMS=$(mktemp)
+"$TOOLCHAIN/llvm-readelf" --dyn-syms "$SO" | awk 'NF>7 {print $8}' | sed 's/@.*//' | sort -u > "$SYMS"
+MISSING=""
+for m in $(grep -oE 'native[[:space:]]+[^ (]+[[:space:]]+[A-Za-z0-9_]+[[:space:]]*\(' "$JAVA_SRC" \
+           | sed -E 's/.*[[:space:]]([A-Za-z0-9_]+)[[:space:]]*\($/\1/'); do
+    grep -qx "Java_com_wolf_survivor_Native_$m" "$SYMS" || MISSING="$MISSING $m"
+done
+NATIVE_COUNT=$(grep -c 'native' "$JAVA_SRC" || true)
+# grep -c без совпадений выходит с 1, а `set -e` на этом убил бы скрипт
+# молча — поэтому || true: ноль символов это ответ «нет JNI», а не ошибка grep.
+EXPORTED=$(grep -c 'Java_com_wolf_survivor_Native_' "$SYMS" || true)
+if [ -n "$MISSING" ]; then
+    echo "JNI: в .so нет символов для native-методов:$MISSING (экспортировано: $EXPORTED)" >&2
+    echo "приложение упадёт UnsatisfiedLinkError на первом вызове" >&2
+    exit 8
+fi
+echo "JNI: $EXPORTED символов из $NATIVE_COUNT строк с native — все на месте"
+
 echo "ok: $SO ($(du -h "$SO" | cut -f1)) $(file "$SO" | cut -d, -f2-4)"
