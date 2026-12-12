@@ -93,6 +93,64 @@ fn the_updater_uses_the_same_authority_as_the_manifest() {
 }
 
 #[test]
+fn updating_does_not_depend_on_the_rate_limited_api() {
+    // 403 при нажатии кнопки обновления: api.github.com даёт 60 запросов в
+    // час НА IP, а мобильный оператор держит абонентов за CGNAT — один адрес
+    // на тысячи устройств. Лимит выжирается мгновенно, и кнопка отваливается
+    // у всех сразу, независимо от приложения.
+    //
+    // Поэтому основной путь обязан быть БЕЗ api.github.com: стабильная ссылка
+    // /releases/latest/download/survivor.apk отдаёт 302, и тег версии лежит в
+    // заголовке Location. API разрешён только как запасной вариант.
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("android/app/src/main/java/com/wolf/survivor/Updater.java"),
+    )
+    .expect("Updater.java читается");
+
+    // Версия читается из редиректа, а не из JSON API.
+    assert!(
+        src.contains("getHeaderField(\"Location\")"),
+        "Updater не читает тег из заголовка Location: значит опять зависит от API"
+    );
+    assert!(
+        src.contains("setInstanceFollowRedirects(false)"),
+        "редирект надо ловить заголовком, а не тянуть весь APK"
+    );
+    // Основной путь обязан идти через стабильную ссылку.
+    assert!(
+        src.contains("releases/latest/download/survivor.apk"),
+        "нет стабильной ссылки на последний релиз — версию взять неоткуда без API"
+    );
+    // fetchLatest обязан начинаться с редиректа, а не с API.
+    let start = src.find("Release fetchLatest()").expect("нет fetchLatest");
+    let rest = &src[start..];
+    let body_end = rest.find("\n    }\n").unwrap_or(rest.len());
+    let body = &rest[..body_end];
+    let redirect_at = body.find("tagFromRedirect").unwrap_or(usize::MAX);
+    let api_at = body.find("fetchLatestViaApi").unwrap_or(usize::MAX);
+    assert!(
+        redirect_at < api_at,
+        "fetchLatest обязан сначала пробовать редирект, а API — только запасным путём"
+    );
+}
+
+#[test]
+fn a_rate_limit_is_reported_as_a_rate_limit() {
+    // «github http 403» игроку ничего не объясняет и выглядит как поломка
+    // приложения. Лимит адреса обязан называться лимитом.
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("android/app/src/main/java/com/wolf/survivor/Updater.java"),
+    )
+    .expect("Updater.java читается");
+    assert!(
+        src.contains("лимит GitHub на этот адрес"),
+        "403 проходит мимо: игрок снова увидит непонятный код вместо причины"
+    );
+}
+
+#[test]
 fn the_install_path_does_not_call_itself() {
     // Кнопка «работала через раз»: installOnMain звал сам себя через
     // InstallTask и бесконечно клал задачи в очередь главного потока.

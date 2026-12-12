@@ -31,6 +31,21 @@ import java.net.URL;
 final class Updater {
 
     private static final String TAG = "Survivor";
+    /**
+     * Стабильная ссылка на последний релиз. Отдаёт 302, и в заголовке
+     * `Location` лежит тег версии (`…/download/v0.83/survivor.apk`).
+     * Значит версию можно узнать, НЕ обращаясь к api.github.com.
+     */
+    private static final String LATEST_URL =
+            "https://github.com/WolfffR/survivor/releases/latest/download/survivor.apk";
+    /**
+     * Запасной путь через API.
+     *
+     * НЕ основной: `api.github.com` даёт 60 запросов в час на IP, а мобильный
+     * оператор держит абонентов за CGNAT — общий адрес на тысячи устройств.
+     * Лимит выжирается мгновенно, и приходит 403 «API rate limit exceeded».
+     * Именно это и видел владелец при нажатии кнопки обновления.
+     */
     private static final String API =
             "https://api.github.com/repos/WolfffR/survivor/releases/latest";
 
@@ -162,7 +177,81 @@ final class Updater {
 
     // --- сеть ---
 
+    /**
+     * Узнать последний релиз БЕЗ api.github.com.
+     *
+     * Почему не через API: `api.github.com` даёт 60 запросов в час на IP.
+     * Мобильный оператор держит абонентов за CGNAT — один адрес на тысячи
+     * устройств, — лимит выжирается мгновенно, и приходит 403 «API rate limit
+     * exceeded». Владелец видел именно это.
+     *
+     * GitHub отдаёт по стабильной ссылке 302, и в `Location` стоит
+     * `…/releases/download/v0.83/survivor.apk`. Версия читается из тега в этом
+     * заголовке, а сам адрес оттуда же — то есть хватает ОДНОГО запроса,
+     * который всё равно нужен для скачивания. Лимита на такие запросы нет.
+     *
+     * @return последний релиз с версией и прямой ссылкой на файл
+     * @throws Exception если ни редирект, ни запасной путь не дали версию
+     */
     Release fetchLatest() throws Exception {
+        try {
+            String tag = tagFromRedirect(LATEST_URL);
+            if (tag != null) {
+                int ver = parseVersion(tag);
+                if (ver > 0) {
+                    // Адрес берём из того же редиректа: он и есть прямая ссылка
+                    // на файл этой версии, без второго обращения к сети.
+                    String direct = resolvedUrl;
+                    if (direct != null) {
+                        return new Release(ver, direct);
+                    }
+                    return new Release(ver, LATEST_URL);
+                }
+            }
+        } catch (Throwable ignored) {
+            // Сеть не дала редирект — пробуем запасной путь ниже.
+        }
+        return fetchLatestViaApi();
+    }
+
+    /** Прямой адрес файла, полученный из последнего редиректа. */
+    private volatile String resolvedUrl;
+
+    /**
+     * Заголовок Location после редиректа стабильной ссылки.
+     * Возвращает тег (`v0.83`) или null, если редиректа не было.
+     */
+    private String tagFromRedirect(String url) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(8000);
+        // Редирект НЕ идём: нужен именно заголовок, а не файл на 1.1 МБ.
+        c.setInstanceFollowRedirects(false);
+        c.setRequestMethod("GET");
+        c.setRequestProperty("User-Agent", "survivor-android");
+        try {
+            int rc = c.getResponseCode();
+            if (rc >= 300 && rc < 400) {
+                String loc = c.getHeaderField("Location");
+                if (loc != null) {
+                    resolvedUrl = loc;
+                    // Тег — предпоследний сегмент пути: .../download/v0.83/file.apk
+                    String[] parts = loc.split("/");
+                    for (int i = parts.length - 1; i >= 0; i--) {
+                        if (parts[i].startsWith("v") && parseVersion(parts[i]) > 0) {
+                            return parts[i];
+                        }
+                    }
+                }
+            }
+        } finally {
+            c.disconnect();
+        }
+        return null;
+    }
+
+    /** Запасной путь: официальный API. Работает, пока не выбран лимит пула. */
+    private Release fetchLatestViaApi() throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(API).openConnection();
         c.setConnectTimeout(8000);
         c.setReadTimeout(8000);
@@ -170,6 +259,11 @@ final class Updater {
         c.setRequestProperty("User-Agent", "survivor-android");
         try {
             int rc = c.getResponseCode();
+            if (rc == 403 || rc == 429) {
+                // Отдельный текст: иначе «github http 403» ничего не объясняет
+                // и выглядит как поломка приложения, а не как лимит адреса.
+                throw new Exception("лимит GitHub на этот адрес — попробуй позже");
+            }
             if (rc != 200) throw new Exception("github http " + rc);
             String body = readAll(c.getInputStream());
             JSONObject o = new JSONObject(body);
