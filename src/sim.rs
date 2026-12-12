@@ -111,6 +111,13 @@ pub struct Battle {
     fired: Vec<u32>,
     pending: bool,
     chose: bool,
+    /// Сколько врагов вышло за бой. Идентификатор паузы между ступенями:
+    /// по нему видно, что предложение на ЭТОЙ паузе уже открывали.
+    spawned_so_far: u32,
+    /// Чему был равен `spawned_so_far`, когда на паузе открывали выбор.
+    offered_at_spawned: Option<u32>,
+    /// Волна, на зачистке которой выбор уже открывался. Нужен режиму
+    /// `limits.choice_per_wave`: `chose` хранит только «выбор был хоть раз».
     done: bool,
     /// Сим стоит: тик не идёт и, главное, не копится.
     paused: bool,
@@ -171,6 +178,8 @@ impl Battle {
             fired: Vec::new(),
             pending: false,
             chose: false,
+            spawned_so_far: 0,
+            offered_at_spawned: None,
             done: false,
             paused: false,
             input_blocked: false,
@@ -775,14 +784,37 @@ impl Battle {
             self.events.push(Ev::Done);
             return Ok(());
         }
-        // Выбор открывается один раз за бой (`chose`). Если выбирать нечего —
-        // пул улучшений пуст, — предложение не открывается вовсе, и бой обязан
-        // ехать дальше: иначе он молча стоит на первой волне вечно.
-        if !self.chose && !self.upgrades.is_empty() {
+        // Выбор открывается один раз за бой (`chose`) — прежнее поведение,
+        // либо после каждой зачищенной волны при `limits.choice_per_wave`.
+        // Если выбирать нечего — пул улучшений пуст, — предложение не
+        // открывается вовсе, и бой обязан ехать дальше: иначе он молча стоит
+        // на первой волне вечно.
+        if self.can_choose() && !self.upgrades.is_empty() {
             self.open_choice();
             return Ok(());
         }
         self.advance()
+    }
+
+    /// Открывать ли выбор сейчас. Режим задаёт контент: один раз за бой
+    /// (жанр так не играет, но так жили все прежние фикстуры) или после
+    /// каждой зачищенной волны.
+    ///
+    /// От повторного открытия на ТОЙ ЖЕ волне защищает `pending`: пока
+    /// предложение не выбрано, `check_clear` выходит сразу. Отдельная отметка
+    /// «волна, на которой выбирали» была написана и удалена — она оказалась
+    /// недостижимой: между выбором и следующей зачисткой волна всегда
+    /// сменяется (advance спавнит, поле перестаёт быть пустым). Мёртвой копии
+    /// защиты в проекте не оставляем.
+    fn can_choose(&self) -> bool {
+        if !self.limits.choice_per_wave {
+            return !self.chose;
+        }
+        // На расписании «волна» не одна ступень, а кривая: паузы между
+        // порциями. Пауза опознаётся числом уже вышедших врагов — после
+        // выбора на этой паузе повторно не предлагаем, а новая пауза
+        // (враг вышел, убит) получит своё число и своё меню.
+        self.offered_at_spawned != Some(self.spawned_so_far)
     }
 
     fn advance(&mut self) -> Result<(), PlayError> {
@@ -822,7 +854,9 @@ impl Battle {
             self.events.push(Ev::Done);
             return Ok(());
         }
-        if !self.chose && !self.upgrades.is_empty() {
+        // Пауза между порциями — тоже «между волнами»: при включённом правиле
+        // здесь открывается выбор, и один раз на паузу, а не каждый тик.
+        if !self.upgrades.is_empty() && self.can_choose() {
             self.open_choice();
         }
         Ok(())
@@ -854,6 +888,7 @@ impl Battle {
         self.offered = options.clone();
         self.choice_index += 1;
         self.log.push(format!("выбор: {}", options.join(", ")));
+        self.offered_at_spawned = Some(self.spawned_so_far);
         self.events.push(Ev::Choice { options });
     }
 
@@ -925,6 +960,7 @@ impl Battle {
                 } else {
                     self.world.spawn((pos, hp, mv, tag, touch));
                 }
+                self.spawned_so_far += 1;
                 self.log.push(format!("волна {}: спавн {}", wave.key, def.key));
                 self.events.push(Ev::Spawn {
                     wave: wave.key.clone(),

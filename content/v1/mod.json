@@ -7,6 +7,7 @@
     "max_alive": 128,
     "max_spawn": 16,
     "choice_count": 3,
+    "choice_per_wave": true,
     "contact_radius": 1200,
     "pickup_radius": 40000,
     "spawn_inner": 30000,

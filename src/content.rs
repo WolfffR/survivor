@@ -333,6 +333,10 @@ pub struct Limits {
     /// Раньше было 70_000..95_000 в коде и мод не мог выбрать свою арену.
     pub spawn_inner: i32,
     pub spawn_outer: i32,
+    /// Открывать выбор улучшения после КАЖДОЙ зачищенной волны, а не один раз
+    /// за бой. Жанровое правило «выбор между волнами»; по умолчанию false —
+    /// прежнее поведение, чтобы старые фикстуры не меняли исход боя.
+    pub choice_per_wave: bool,
 }
 
 impl Default for Limits {
@@ -347,6 +351,7 @@ impl Default for Limits {
             camera_zoom: 0.0008,
             spawn_inner: 70_000,
             spawn_outer: 95_000,
+            choice_per_wave: false,
         }
     }
 }
@@ -477,6 +482,11 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
                     "limits.spawn_outer",
                     "внешний радиус не может быть меньше внутреннего",
                 ));
+            }
+            if let Some(v) = l.get("choice_per_wave") {
+                limits.choice_per_wave = v
+                    .as_bool()
+                    .ok_or_else(|| err(file, "limits.choice_per_wave", "должно быть true/false"))?;
             }
             if let Some(v) = l.get("camera_zoom") {
                 let n = v.as_f64().ok_or_else(|| err(file, "limits.camera_zoom", "должно быть числом"))?;

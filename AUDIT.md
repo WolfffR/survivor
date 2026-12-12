@@ -5,7 +5,7 @@
 либо «нельзя, и вот доказательство».
 
 Дата снимка: после JNI-моста и двух флагов паузы.
-Тестов: 151. Предупреждений компилятора: 0.
+Тестов: 157. Предупреждений компилятора: 0.
 
 ## 1. Что мод может изменить БЕЗ пересборки
 
@@ -24,6 +24,7 @@
 | радиусы подбора и касания | `limits.contact_radius`, `limits.pickup_radius` | `accept.rs` |
 | сколько врагов и в спавне | `limits.max_alive`, `limits.max_spawn` | `choice.rs` |
 | сколько улучшений в меню | `limits.choice_count` | `choice.rs` |
+| выбор после каждой волны, а не один раз за бой | `limits.choice_per_wave` | `choice_per_wave.rs` |
 | масштаб камеры | `limits.camera_zoom` | `look.rs` |
 | кольцо спавна врагов | `limits.spawn_inner/outer` | `arena.rs` |
 | цвета фона, героя, врагов, снарядов | `look.*_color` | `look.rs` |

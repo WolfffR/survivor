@@ -115,3 +115,20 @@ fn the_class_spell_set_is_what_fights() {
         "в бою только объявленные заклинания: {spells:?}"
     );
 }
+
+#[test]
+fn the_v1_run_gives_a_choice_after_every_cleared_wave() {
+    // Забег v1 объявляет `choice_per_wave` — значит улучшение приходит за
+    // каждую пройденную ступень, а не один раз за бой. Это и есть жанровое
+    // «выбор между волнами»; без флага игрок прошёл бы весь забег с одним
+    // улучшением, и вторая половина кривой была бы нечестной.
+    let c = load_dir(Path::new("content/v1")).unwrap();
+    assert!(c.limits.choice_per_wave, "контент v1 обязан включать правило");
+    let (b, _) = kite(v1(), 8000);
+    let menus = b
+        .events
+        .iter()
+        .filter(|e| matches!(e, Ev::Choice { .. }))
+        .count();
+    assert!(menus >= 2, "меню на каждой зачистке, а не одно: {menus}");
+}
