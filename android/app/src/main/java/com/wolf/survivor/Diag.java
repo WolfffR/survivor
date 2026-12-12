@@ -43,16 +43,31 @@ final class Diag {
 
     private static final List<String> queue = new ArrayList<>();
     private static final Object lock = new Object();
+    /**
+     * Куда писать. Внешний каталог приложения виден в файловом менеджере и
+     * по кабелю: Android/data/com.wolf.survivor/files/. Внутренний
+     * (getFilesDir) недоступен без root — раньше журнал писался туда и
+     * владелец его физически не мог взять.
+     */
+    private static File logDir;
+
     private static String session = "";
     private static String device = "";
     private static Context appCtx;
     private static volatile boolean sending;
+    /** Отправка на сервер: выключена, если хватает файла. */
+    private static volatile boolean netEnabled = true;
+
+    static void setNetEnabled(boolean on) {
+        netEnabled = on;
+    }
 
     private Diag() {}
 
     static void init(Context ctx) {
         try {
             appCtx = ctx.getApplicationContext();
+            logDir = pickDir(appCtx);
             session = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
             String model = Build.MANUFACTURER + "-" + Build.MODEL;
             device = model.replaceAll("[^A-Za-z0-9_.-]", "_");
@@ -66,6 +81,36 @@ final class Diag {
         } catch (Throwable e) {
             Log.e(TAG, "diag init", e);
         }
+    }
+
+    /**
+     * Внешний каталог приложения, если он есть; иначе внутренний.
+     *
+     * Внешний не требует разрешений (это личный каталог приложения), но
+     * бывает недоступен, если хранилище не смонтировано. Тогда остаётся
+     * внутренний: лучше файл, до которого не дотянуться, чем никакого.
+     */
+    private static File pickDir(Context ctx) {
+        try {
+            File ext = ctx.getExternalFilesDir(null);
+            if (ext != null) {
+                if (!ext.exists()) ext.mkdirs();
+                return ext;
+            }
+        } catch (Throwable ignored) {
+        }
+        return ctx.getFilesDir();
+    }
+
+    /** Путь к журналу — показывается на экране, чтобы владелец нашёл файл. */
+    static String path() {
+        File d = logDir;
+        if (d == null) {
+            Context c = appCtx;
+            if (c == null) return "?";
+            d = pickDir(c);
+        }
+        return new File(d, FILE_NAME).getAbsolutePath();
     }
 
     private static String verName(Context ctx) {
@@ -99,10 +144,11 @@ final class Diag {
         Context ctx = appCtx;
         if (ctx == null) return;
         try {
-            File f = new File(ctx.getFilesDir(), FILE_NAME);
+            File dir = logDir != null ? logDir : pickDir(ctx);
+            File f = new File(dir, FILE_NAME);
             // Ограничиваем файл: он нужен для последней сессии, а не как архив.
             if (f.exists() && f.length() > 512 * 1024) {
-                File old = new File(ctx.getFilesDir(), FILE_NAME + ".1");
+                File old = new File(dir, FILE_NAME + ".1");
                 if (old.exists()) old.delete();
                 f.renameTo(old);
             }
@@ -120,6 +166,7 @@ final class Diag {
 
     /** Отправить накопленное на сервер. Безопасно звать из любого потока. */
     static void flush() {
+        if (!netEnabled) return;
         if (sending) return;
         sending = true;
         Thread t = new Thread(new FlushTask(), "diag-flush");
@@ -158,7 +205,8 @@ final class Diag {
         Context ctx = appCtx;
         if (ctx == null) return;
         try {
-            File f = new File(ctx.getFilesDir(), FILE_NAME);
+            File dir = logDir != null ? logDir : pickDir(ctx);
+            File f = new File(dir, FILE_NAME);
             if (!f.exists() || f.length() == 0) return;
             BufferedReader r = new BufferedReader(new java.io.FileReader(f));
             try {
@@ -229,6 +277,10 @@ final class Diag {
      * «зависло», а не ГДЕ именно.
      */
     static void sendHang(Thread gameThread, String why) {
+        if (!netEnabled) {
+            Log.w(TAG, "зависание без отправки: " + why);
+            return;
+        }
         StringBuilder b = new StringBuilder();
         b.append("### ЗАВИСАНИЕ: ").append(why).append('\n');
         if (gameThread != null) {

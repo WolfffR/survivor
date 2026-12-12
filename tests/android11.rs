@@ -491,3 +491,51 @@ fn the_log_sink_does_not_trust_the_request_path() {
         "нет выделенного каталога логов"
     );
 }
+
+#[test]
+fn the_log_file_is_where_the_owner_can_actually_get_it() {
+    // Внутренний getFilesDir недоступен без root: файл есть, но владелец его
+    // физически не достанет, значит для него логов нет. Журнал обязан
+    // писаться во внешний каталог приложения (Android/data/<пакет>/files),
+    // который виден в файловом менеджере и по кабелю.
+    let d = read("android/app/src/main/java/com/wolf/survivor/Diag.java");
+    assert!(
+        d.contains("getExternalFilesDir"),
+        "журнал пишется только во внутренний каталог — владелец его не достанет"
+    );
+    // Откат на внутренний допустим и нужен: без него журнал пропадёт там,
+    // где внешнее хранилище не смонтировано.
+    assert!(
+        d.contains("getFilesDir"),
+        "нет отката на внутренний каталог: на устройстве без внешнего журнал пропадёт"
+    );
+    // Путь обязан показываться: иначе владелец ищет файл наугад.
+    assert!(
+        d.contains("static String path()"),
+        "нет функции пути к журналу"
+    );
+    let ma = read("android/app/src/main/java/com/wolf/survivor/MainActivity.java");
+    assert!(
+        ma.contains("Diag.path()"),
+        "путь к журналу не показывается на экране"
+    );
+}
+
+#[test]
+fn logging_works_without_the_network() {
+    // Владелец прав: файл проще сервера. Сервер — дополнение, а не условие.
+    // Отключённая сеть не должна отнимать журнал.
+    let d = read("android/app/src/main/java/com/wolf/survivor/Diag.java");
+    assert!(
+        d.contains("netEnabled"),
+        "отправка на сервер неотключаема — журнал зависит от сети"
+    );
+    // Запись в файл обязана быть ДО и НЕЗАВИСИМО от отправки.
+    let add_i = d.find("static void add(String line)").expect("нет add");
+    let rest = &d[add_i..];
+    let end = rest.find("\n    }").unwrap_or(rest.len());
+    assert!(
+        rest[..end].contains("appendToFile"),
+        "add() не пишет в файл: журнал существует только в памяти"
+    );
+}
