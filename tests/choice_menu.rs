@@ -70,7 +70,7 @@ fn the_frame_is_drawn_while_a_choice_is_open() {
 
     // 1. Дойти до меню.
     let mut menu_tick = None;
-    for tick in 1..=500u32 {
+    for tick in 1..=2000u32 {
         let code = draw(tick, &mut px);
         assert_eq!(code, 0, "кадр не нарисован на тике {tick} (код {code})");
         if menu().is_some() {
@@ -78,7 +78,7 @@ fn the_frame_is_drawn_while_a_choice_is_open() {
             break;
         }
     }
-    let menu_tick = menu_tick.expect("меню не открылось за 500 тиков");
+    let menu_tick = menu_tick.expect("меню не открылось за 2000 тиков");
 
     // 2. ГЛАВНОЕ: пока меню открыто, кадры обязаны идти дальше.
     for tick in (menu_tick + 1)..=(menu_tick + 100) {
@@ -95,7 +95,7 @@ fn the_menu_arrives_as_one_snapshot_with_serial_and_labels() {
     open();
     let mut px = vec![0i32; 1080 * 2207];
     let mut found = None;
-    for tick in 1..=500u32 {
+    for tick in 1..=2000u32 {
         draw(tick, &mut px);
         if let Some(m) = menu() {
             found = Some(m);
@@ -122,7 +122,7 @@ fn a_choice_applies_exactly_once_and_frames_continue() {
     let mut px = vec![0i32; 1080 * 2207];
     let mut serial = 0i64;
     let mut key = String::new();
-    for tick in 1..=500u32 {
+    for tick in 1..=2000u32 {
         draw(tick, &mut px);
         if let Some((s, opts)) = menu() {
             serial = s;
@@ -164,7 +164,7 @@ fn a_late_tap_from_an_old_menu_is_refused() {
     let mut px = vec![0i32; 1080 * 2207];
     let mut first_serial = 0i64;
     let mut key = String::new();
-    for tick in 1..=500u32 {
+    for tick in 1..=2000u32 {
         draw(tick, &mut px);
         if let Some((s, opts)) = menu() {
             first_serial = s;
@@ -195,7 +195,7 @@ fn a_small_buffer_is_refused_instead_of_returning_a_cut_menu() {
     // не то улучшение. Малый буфер обязан дать ОТРИЦАТЕЛЬНЫЙ ответ.
     open();
     let mut px = vec![0i32; 1080 * 2207];
-    for tick in 1..=500u32 {
+    for tick in 1..=2000u32 {
         draw(tick, &mut px);
         if menu().is_some() {
             break;
@@ -267,7 +267,19 @@ fn the_frame_has_grid_and_visible_objects() {
         0
     );
     let bg = [rgb[0], rgb[1], rgb[2]];
-    // Сетка: должны быть пиксели, отличные от фона, но не яркие (она тусклая).
+    // Сетка: пиксели, отличные от фона и при этом НЕ объект (объект — это
+    // цвет героя, снаряда или врага). Абсолютная яркость не годится: цвет
+    // сетки задаётся контентом, и «тусклая по сумме» перестаёт работать,
+    // как только автор мода сделает её светлее. Сравниваем с цветами
+    // объектов — тогда тест ловит именно «сетки нет вовсе».
+    let look = survivor::load_dir(std::path::Path::new(
+        "android/app/src/main/assets/content",
+    ))
+    .unwrap()
+    .look;
+    let hero_c = look.hero_color;
+    let enemy_c = look.enemy_color;
+    let shot_c = look.shot_color;
     let mut grid_like = 0;
     let mut bright = 0;
     for p in rgb.chunks_exact(3) {
@@ -275,16 +287,18 @@ fn the_frame_has_grid_and_visible_objects() {
         if is_bg {
             continue;
         }
-        let sum = p[0] as u32 + p[1] as u32 + p[2] as u32;
-        if sum < 200 {
-            grid_like += 1;
-        } else {
+        let is_hero = p[0] == hero_c[0] && p[1] == hero_c[1] && p[2] == hero_c[2];
+        let is_enemy = p[0] == enemy_c[0] && p[1] == enemy_c[1] && p[2] == enemy_c[2];
+        let is_shot = p[0] == shot_c[0] && p[1] == shot_c[1] && p[2] == shot_c[2];
+        if is_hero || is_enemy || is_shot {
             bright += 1;
+        } else {
+            grid_like += 1;
         }
     }
     assert!(
         grid_like > 5000,
-        "сетки нет: пикселей чуть светлее фона всего {grid_like}"
+        "сетки нет: пикселей не-фона и не-объектов всего {grid_like}"
     );
     assert!(
         bright > 400,

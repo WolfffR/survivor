@@ -347,6 +347,16 @@ impl Frame {
                 self.sprite(px, py, &look.enemy_sprite, look.enemy_color);
             }
         }
+        // ЛЕТЯЩИЕ снаряды. Раньше здесь рисовались только `Shot` (мгновенные,
+        // без позиции: их позиция — цель), а `Projectile` не рисовался вовсе.
+        // Владелец видел «снарядов не видно» при живых попаданиях — урон шёл,
+        // картинки не было.
+        for (sx, sy) in battle.projectiles_xy() {
+            let (px, py) = cam.to_screen(sx, sy, width, height);
+            self.disc(px, py, look.shot_radius, look.shot_color);
+        }
+        // Мгновенные снаряды остаются: контент без `projectile` работает как
+        // раньше, и их тоже надо видеть.
         for (sx, sy) in battle.shots_xy() {
             let (px, py) = cam.to_screen(sx, sy, width, height);
             self.disc(px, py, look.shot_radius, look.shot_color);

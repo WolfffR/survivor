@@ -172,9 +172,9 @@
     ],
     "grid_step": 64,
     "grid_color": [
-      30,
-      30,
-      40
+      92,
+      96,
+      118
     ],
     "hero_color": [
       80,
@@ -188,25 +188,25 @@
     ],
     "shot_color": [
       255,
-      210,
-      80
+      238,
+      124
     ],
     "hero_radius": 16,
     "enemy_radius": 14,
-    "shot_radius": 5,
+    "shot_radius": 8,
     "debug_spawn_x": 0
   },
   "limits": {
     "camera_zoom": 1.0,
-    "choice_per_wave": true,
+    "choice_per_wave": false,
     "choice_every": 300,
     "spawn_inner": 500,
     "spawn_outer": 700
   },
   "levels": [
     {
-      "id": "l6",
-      "at": 6,
+      "id": "l60",
+      "at": 60,
       "effects": [
         {
           "kind": "add_damage",
@@ -215,8 +215,8 @@
       ]
     },
     {
-      "id": "l18",
-      "at": 18,
+      "id": "l180",
+      "at": 180,
       "effects": [
         {
           "kind": "add_hp",
@@ -225,8 +225,8 @@
       ]
     },
     {
-      "id": "l40",
-      "at": 40,
+      "id": "l400",
+      "at": 400,
       "effects": [
         {
           "kind": "add_damage",
@@ -235,8 +235,8 @@
       ]
     },
     {
-      "id": "l80",
-      "at": 80,
+      "id": "l800",
+      "at": 800,
       "effects": [
         {
           "kind": "add_shots",
@@ -245,8 +245,8 @@
       ]
     },
     {
-      "id": "l150",
-      "at": 150,
+      "id": "l1500",
+      "at": 1500,
       "effects": [
         {
           "kind": "add_hp",
@@ -255,8 +255,8 @@
       ]
     },
     {
-      "id": "l260",
-      "at": 260,
+      "id": "l2600",
+      "at": 2600,
       "effects": [
         {
           "kind": "add_damage",
