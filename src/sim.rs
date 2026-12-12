@@ -761,7 +761,12 @@ impl Battle {
         if self.uses_time_waves() {
             return self.check_time_done();
         }
-        if self.living_count() > 0 || self.orb_count() > 0 {
+        // Поле «чисто» — это отсутствие ВРАГОВ. Орбы опыта не держат бой:
+        // орба лежит там, где умер враг, а радиус подбора может быть меньше
+        // кольца спавна (так и есть в content/v1) — тогда одна недосягаемая
+        // орба навсегда запрещала и победу, и следующую волну, и бой висел
+        // без событий. Опыт — награда, а не условие продвижения.
+        if self.living_count() > 0 {
             return Ok(());
         }
         if self.wave_index + 1 >= self.waves.len() {
@@ -770,7 +775,10 @@ impl Battle {
             self.events.push(Ev::Done);
             return Ok(());
         }
-        if !self.chose {
+        // Выбор открывается один раз за бой (`chose`). Если выбирать нечего —
+        // пул улучшений пуст, — предложение не открывается вовсе, и бой обязан
+        // ехать дальше: иначе он молча стоит на первой волне вечно.
+        if !self.chose && !self.upgrades.is_empty() {
             self.open_choice();
             return Ok(());
         }
@@ -802,7 +810,8 @@ impl Battle {
 
     fn check_time_done(&mut self) -> Result<(), PlayError> {
         let all_spawned = self.all_bursts_done();
-        if self.living_count() > 0 || self.orb_count() > 0 {
+        // Тот же критерий, что и в бою по зачистке: враги держат бой, орбы нет.
+        if self.living_count() > 0 {
             return Ok(());
         }
         // Поле чисто. Если все волны уже вышли — победа. Если ещё есть впереди —
