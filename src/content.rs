@@ -31,6 +31,55 @@ pub fn trigger_rule(kind: &str) -> Option<&'static TriggerRule> {
     TRIGGER_RULES.iter().find(|r| r.kind == kind)
 }
 
+/// Как враг ходит. Это данные мода: `brain` в JSON врага.
+///
+/// Одна таблица — единственное объявление видов: имя (для JSON), требования
+/// и вариант перечисления, в который оно разбирается. Отдельного `match` по
+/// строке нет, поэтому новый вид ходьбы регистрируется одной строкой здесь,
+/// а неизвестное имя по-прежнему даёт ошибку с этим именем.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrainKind {
+    /// Идёт прямо на героя. Прежнее поведение: враг без `brain` ходит так.
+    Chase,
+    /// Держит дистанцию `range` по квадрату: подходит издалека, отходит ближе.
+    Keep,
+}
+
+pub struct BrainRule {
+    pub kind: &'static str,
+    pub needs_range: bool,
+    pub brain: BrainKind,
+}
+
+pub const BRAIN_RULES: &[BrainRule] = &[
+    BrainRule { kind: "chase", needs_range: false, brain: BrainKind::Chase },
+    BrainRule { kind: "keep", needs_range: true, brain: BrainKind::Keep },
+];
+
+/// Допустимые имена мозгов — выводятся из таблицы, не пишутся отдельно.
+pub fn brain_kinds() -> Vec<&'static str> {
+    BRAIN_RULES.iter().map(|r| r.kind).collect()
+}
+
+pub fn brain_rule(kind: &str) -> Option<&'static BrainRule> {
+    BRAIN_RULES.iter().find(|r| r.kind == kind)
+}
+
+/// Мозг врага: вид ходьбы и его параметр. `range` осмыслен только у `keep`,
+/// но лежит в одной структуре — так `Brain` копируется как одно значение.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Brain {
+    pub kind: BrainKind,
+    pub range: i32,
+}
+
+impl Brain {
+    /// Враг без поля `brain`: ходит как раньше, байт в байт.
+    pub fn default_chase() -> Self {
+        Self { kind: BrainKind::Chase, range: 0 }
+    }
+}
+
 /// Что требуется от эффекта данного вида. Единственное место, где это записано:
 /// разбор, проверка и сообщение об ошибке берут правила отсюда.
 ///
@@ -114,6 +163,8 @@ pub struct EnemyDef {
     pub speed: i32,
     pub damage: i32,
     pub on_hit: Option<String>,
+    /// Как этот враг ходит. Нет поля `brain` — `Chase`, прежнее поведение.
+    pub brain: Brain,
 }
 
 #[derive(Clone, Debug)]
@@ -923,6 +974,37 @@ fn parse_spell(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<S
     })
 }
 
+/// Мозг врага из поля `brain`. Нет поля — прежняя ходьба.
+///
+/// Вид берётся из `BRAIN_RULES`: неизвестное имя — ошибка, которая его
+/// НАЗЫВАЕТ (иначе опечатка в моде молча превращается в обычного преследователя).
+/// Дистанция требуется только тому виду, которому она нужна по таблице.
+fn parse_brain(item: &Value, file: &str, key: &str) -> Result<Brain, LoadError> {
+    let Some(raw) = item.get("brain") else {
+        return Ok(Brain::default_chase());
+    };
+    if !raw.is_object() {
+        return Err(err(file, key, "brain должен быть объектом {kind, range}"));
+    }
+    let kind = raw
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| err(file, key, "у brain нет kind"))?;
+    let rule = brain_rule(kind).ok_or_else(|| {
+        err(
+            file,
+            key,
+            format!("неизвестный brain {kind}, есть: {}", brain_kinds().join(", ")),
+        )
+    })?;
+    let range = raw.get("range").and_then(|v| v.as_i64()).unwrap_or(0);
+    let range = i32::try_from(range).map_err(|_| err(file, key, "brain.range вне i32"))?;
+    if rule.needs_range && range <= 0 {
+        return Err(err(file, key, format!("brain {kind} требует range > 0")));
+    }
+    Ok(Brain { kind: rule.brain, range })
+}
+
 fn parse_enemy(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<EnemyDef, LoadError> {
     let key = key_of(item, file, mod_id, index)?;
     let hp = item.get("hp").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
@@ -938,6 +1020,7 @@ fn parse_enemy(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<E
     if damage < 0 {
         return Err(err(file, &key, "damage не может быть отрицательным"));
     }
+    let brain = parse_brain(item, file, &key)?;
     Ok(EnemyDef {
         key,
         file: file.to_string(),
@@ -945,6 +1028,7 @@ fn parse_enemy(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<E
         speed,
         damage,
         on_hit,
+        brain,
     })
 }
 

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use hecs::{Entity, World};
 
-use crate::content::{Content, EffectSpec, EnemyDef, LevelDef, Spell, Trigger, Upgrade};
+use crate::content::{Brain, BrainKind, Content, EffectSpec, EnemyDef, LevelDef, Spell, Trigger, Upgrade};
 use crate::rng::{sub_seed, Rng};
 
 const CONTACT_RADIUS_DEFAULT: i32 = 1_000;
@@ -50,6 +50,10 @@ pub enum Status {
 struct Pos { x: i32, y: i32 }
 struct Hp { cur: i32 }
 struct Move { base: i32, mul_milli: i32, until: u32 }
+/// Мозг на теле врага: копируется из `EnemyDef` при спавне, чтобы ходьба
+/// не ходила в контент за определением на каждом тике.
+#[derive(Clone, Copy)]
+struct Mind { brain: Brain }
 struct Tag { key: String }
 #[derive(Clone)]
 struct OnHit { key: String, spec: EffectSpec }
@@ -150,6 +154,57 @@ pub fn swept_touching(
 
 /// Шаг по осям: по оси ровно speed, по диагонали нормированно (1/√2 ≈ 7071/10000),
 /// чтобы длина шага не зависела от направления.
+/// Шаг врага за один тик по его мозгу.
+///
+/// Мозг решает направление, скорость остаётся общей для всех мозгов —
+/// поэтому `keep` не быстрее `chase` при одинаковой `speed`.
+///
+/// `keep` держит дистанцию `range` по квадрату, как и вся геометрия движка:
+/// пока расстояние по оси больше `range`, враг подходит; пока меньше —
+/// отходит. Шаг ОБРЕЗАЕТСЯ бюджетом `| |d| - range |`, иначе враг со
+/// скоростью больше остатка перелетает границу и начинает дёргаться
+/// туда-обратно каждый тик (амплитуда ровно `speed`). На самой границе
+/// бюджет нулевой, и враг стоит — это и есть «держит дистанцию».
+///
+/// У `chase` обрезки нет: там прежнее поведение обязано совпасть байт в байт,
+/// а перелёт героя закрыт контактом по отрезку, а не шагом.
+fn brain_step(brain: Brain, hx: i32, hy: i32, x: i32, y: i32, speed: i32) -> (i32, i32) {
+    match brain.kind {
+        BrainKind::Chase => step_components((hx - x).signum(), (hy - y).signum(), speed),
+        BrainKind::Keep => {
+            let dx = hx - x;
+            let dy = hy - y;
+            let (sx, sy) = step_components(
+                keep_axis(dx, brain.range),
+                keep_axis(dy, brain.range),
+                speed,
+            );
+            (
+                clamp_to_budget(sx, (dx.abs() - brain.range).abs()),
+                clamp_to_budget(sy, (dy.abs() - brain.range).abs()),
+            )
+        }
+    }
+}
+
+/// Направление к границе `range` по одной оси: 0 — уже на границе.
+fn keep_axis(delta: i32, range: i32) -> i32 {
+    let d = delta.abs();
+    if d > range {
+        delta.signum()
+    } else if d < range {
+        -delta.signum()
+    } else {
+        0
+    }
+}
+
+/// Урезать шаг по оси до бюджета, не переворачивая направление.
+fn clamp_to_budget(step: i32, budget: i32) -> i32 {
+    let mag = step.abs().min(budget.max(0));
+    step.signum() * mag
+}
+
 fn step_components(dx: i32, dy: i32, speed: i32) -> (i32, i32) {
     if dx != 0 && dy != 0 {
         let c = speed * 7071 / 10000;
@@ -947,15 +1002,15 @@ impl Battle {
     fn move_enemies(&mut self) {
         let tick = self.tick;
         let (hx, hy) = self.hero_pos();
-        for (_e, (pos, mv, from)) in self.world.query_mut::<(&mut Pos, &Move, &mut From)>() {
+        for (_e, (pos, mv, from, mind)) in
+            self.world.query_mut::<(&mut Pos, &Move, &mut From, &Mind)>()
+        {
             let speed = if tick < mv.until {
                 mv.base * mv.mul_milli / 1000
             } else {
                 mv.base
             };
-            let dx = (hx - pos.x).signum();
-            let dy = (hy - pos.y).signum();
-            let (sx, sy) = step_components(dx, dy, speed);
+            let (sx, sy) = brain_step(mind.brain, hx, hy, pos.x, pos.y, speed);
             // Запоминаем «откуда» ДО шага: контакт считается по отрезку пути.
             from.x = pos.x;
             from.y = pos.y;
@@ -1251,10 +1306,11 @@ impl Battle {
                 let tag = Tag { key: def.key.clone() };
                 let touch = Touch { damage: def.damage };
                 let from = From { x: pos.x, y: pos.y };
+                let mind = Mind { brain: def.brain };
                 if let Some(hit) = on_hit.clone() {
-                    self.world.spawn((pos, hp, mv, tag, touch, from, hit));
+                    self.world.spawn((pos, hp, mv, tag, touch, from, mind, hit));
                 } else {
-                    self.world.spawn((pos, hp, mv, tag, touch, from));
+                    self.world.spawn((pos, hp, mv, tag, touch, from, mind));
                 }
                 self.spawned_so_far += 1;
                 self.log.push(format!("волна {}: спавн {}", wave.key, def.key));
