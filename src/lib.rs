@@ -15,7 +15,7 @@ pub use content::{load_dir, load_dirs, Content, LoadError, ModRef};
 pub use save::{Save, SaveError, SAVE_SCHEMA};
 pub use render::{Camera, Frame, BG, ENEMY_COLOR, HERO_COLOR, SHOT_COLOR};
 pub use rng::{sub_seed, Rng};
-pub use sim::{touching, Battle, Ev, PlayError, Status};
+pub use sim::{swept_touching, touching, touching_with, Battle, Ev, PlayError, Status};
 
 /// Хостовые обёртки над C-ABI: те же функции, что зовёт Android, но без указателей.
 /// Нужны, чтобы проверить контракт на хосте, а не гадать по сборке.

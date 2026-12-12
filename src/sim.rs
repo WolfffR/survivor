@@ -55,6 +55,10 @@ struct Hero;
 struct Bonus { damage: i32 }
 struct Shot { damage: i32, target: Entity }
 struct Touch { damage: i32 }
+/// Позиция тела на начало тика. Нужна контакту: враг, который за один тик
+/// перелетает героя, по конечной позиции его не касается, а по пути — касается.
+#[derive(Clone, Copy)]
+struct From { x: i32, y: i32 }
 
 struct LiveSpell {
     spell: Spell,
@@ -74,6 +78,71 @@ pub fn touching(ax: i32, ay: i32, bx: i32, by: i32) -> bool {
 /// То же, но с явным радиусом касания.
 pub fn touching_with(ax: i32, ay: i32, bx: i32, by: i32, radius: i32) -> bool {
     (ax - bx).abs() <= radius && (ay - by).abs() <= radius
+}
+
+/// Опорный интервал параметра t по одной оси: при каких `t` координата
+/// `p0 + t*d` лежит в `[h - r, h + r]`.
+enum Axis {
+    /// Ось не ограничивает t (тело на этой оси не двигалось), ограничение выполнено.
+    Any,
+    /// Ось не ограничивает t, потому что ограничение нарушено при любом t.
+    Never,
+    /// `t` от `lo/den` до `hi/den`, `den > 0`, `lo <= hi`.
+    Range { lo: i128, hi: i128, den: i128 },
+}
+
+fn axis_interval(p0: i64, d: i64, h: i64, r: i64) -> Axis {
+    if d == 0 {
+        return if (h - p0).abs() <= r { Axis::Any } else { Axis::Never };
+    }
+    // p0 + t*d ∈ [h-r, h+r]. При d > 0: t ∈ [(h-r-p0)/d, (h+r-p0)/d].
+    // При d < 0 обе границы делятся на отрицательное: интервал переворачивается,
+    // удобнее домножить числители и знаменатель на -1 и работать с d > 0.
+    let (a, b, den) = if d > 0 {
+        (h - p0 - r, h - p0 + r, d)
+    } else {
+        (p0 - h - r, p0 - h + r, -d)
+    };
+    Axis::Range { lo: a as i128, hi: b as i128, den: den as i128 }
+}
+
+/// Касается ли тело, прошедшее за тик из `(x0,y0)` в `(x1,y1)`, героя в `(hx,hy)`.
+///
+/// Квадрат касания (как у `touching_with`), а не круг: пока шаг нулевой,
+/// результат обязан совпадать с точечной проверкой байт в байт, иначе правка
+/// молча меняет уже сданное поведение контакта.
+pub fn swept_touching(
+    hx: i32,
+    hy: i32,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    radius: i32,
+) -> bool {
+    let (hx, hy) = (hx as i64, hy as i64);
+    let r = radius as i64;
+    let x = axis_interval(x0 as i64, x1 as i64 - x0 as i64, hx, r);
+    let y = axis_interval(y0 as i64, y1 as i64 - y0 as i64, hy, r);
+    let (mut lo_n, mut lo_d) = (0i128, 1i128);
+    let (mut hi_n, mut hi_d) = (1i128, 1i128);
+    for ax in [x, y] {
+        match ax {
+            Axis::Never => return false,
+            Axis::Any => {}
+            Axis::Range { lo, hi, den } => {
+                if lo * lo_d > lo_n * den {
+                    lo_n = lo;
+                    lo_d = den;
+                }
+                if hi * hi_d < hi_n * den {
+                    hi_n = hi;
+                    hi_d = den;
+                }
+            }
+        }
+    }
+    lo_n * hi_d <= hi_n * lo_d
 }
 
 /// Шаг по осям: по оси ровно speed, по диагонали нормированно (1/√2 ≈ 7071/10000),
@@ -376,6 +445,21 @@ impl Battle {
         out
     }
 
+    /// Путь каждого живого врага за последний тик: (ключ, откуда x, откуда y,
+    /// где x, где y). Нужен тесту, чтобы проверить главный инвариант контакта:
+    /// отрезок обязан быть ровно шагом ЭТОГО тика, а не хордой от точки спавна.
+    pub fn enemy_tracks(&self) -> Vec<(String, i32, i32, i32, i32)> {
+        let mut out: Vec<(String, i32, i32, i32, i32)> = self
+            .world
+            .query::<(&Tag, &Hp, &Pos, &From)>()
+            .iter()
+            .filter(|(_, (_, hp, _, _))| hp.cur > 0)
+            .map(|(_, (tag, _, pos, from))| (tag.key.clone(), from.x, from.y, pos.x, pos.y))
+            .collect();
+        out.sort();
+        out
+    }
+
     pub fn enemies_xy(&self) -> Vec<(String, i32, i32)> {
         let mut out = Vec::new();
         for (_e, (tag, hp, pos)) in self.world.query::<(&Tag, &Hp, &Pos)>().iter() {
@@ -533,10 +617,20 @@ impl Battle {
         let (hx, hy) = self.hero_pos();
         let mut total = 0i32;
         let mut names: Vec<String> = Vec::new();
-        for (_e, (tag, hp, pos, touch)) in self.world.query::<(&Tag, &Hp, &Pos, &Touch)>().iter() {
+        for (_e, (tag, hp, pos, touch, from)) in
+            self.world.query::<(&Tag, &Hp, &Pos, &Touch, &From)>().iter()
+        {
             if hp.cur > 0
                 && touch.damage > 0
-                && touching_with(hx, hy, pos.x, pos.y, self.limits.contact_radius)
+                && swept_touching(
+                    hx,
+                    hy,
+                    from.x,
+                    from.y,
+                    pos.x,
+                    pos.y,
+                    self.limits.contact_radius,
+                )
             {
                 total += touch.damage;
                 names.push(tag.key.clone());
@@ -693,7 +787,7 @@ impl Battle {
     fn move_enemies(&mut self) {
         let tick = self.tick;
         let (hx, hy) = self.hero_pos();
-        for (_e, (pos, mv)) in self.world.query_mut::<(&mut Pos, &Move)>() {
+        for (_e, (pos, mv, from)) in self.world.query_mut::<(&mut Pos, &Move, &mut From)>() {
             let speed = if tick < mv.until {
                 mv.base * mv.mul_milli / 1000
             } else {
@@ -702,6 +796,9 @@ impl Battle {
             let dx = (hx - pos.x).signum();
             let dy = (hy - pos.y).signum();
             let (sx, sy) = step_components(dx, dy, speed);
+            // Запоминаем «откуда» ДО шага: контакт считается по отрезку пути.
+            from.x = pos.x;
+            from.y = pos.y;
             pos.x += sx;
             pos.y += sy;
         }
@@ -955,10 +1052,11 @@ impl Battle {
                 let mv = Move { base: def.speed, mul_milli: 1000, until: 0 };
                 let tag = Tag { key: def.key.clone() };
                 let touch = Touch { damage: def.damage };
+                let from = From { x: pos.x, y: pos.y };
                 if let Some(hit) = on_hit.clone() {
-                    self.world.spawn((pos, hp, mv, tag, touch, hit));
+                    self.world.spawn((pos, hp, mv, tag, touch, from, hit));
                 } else {
-                    self.world.spawn((pos, hp, mv, tag, touch));
+                    self.world.spawn((pos, hp, mv, tag, touch, from));
                 }
                 self.spawned_so_far += 1;
                 self.log.push(format!("волна {}: спавн {}", wave.key, def.key));
