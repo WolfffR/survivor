@@ -13,7 +13,6 @@
 // в build_android.sh (`JNI: N символов из M строк с native`), и та падает
 // кодом 8, если символа нет.
 
-use std::path::Path;
 use std::process::Command;
 use std::time::SystemTime;
 
