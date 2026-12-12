@@ -236,14 +236,18 @@ fn two_streams_overlap_in_time_and_do_not_wait_for_each_other() {
 }
 
 #[test]
-fn a_stream_beyond_the_alive_pool_is_refused_not_silently_truncated() {
-    // Пул фиксированного размера: переполнение — отказ с числом, а не
-    // молчаливое «сколько влезло». Иначе последние порции пропадают без следа.
+fn a_stream_beyond_the_alive_pool_waits_instead_of_killing_the_run() {
+    // Пул фиксированного размера: живых не больше предела, НО поток из 5 порций
+    // по 2 при пределе 4 не убивает бой. Раньше это был `Err` «пул не растёт»,
+    // и на живом контенте (4 волны, 545 врагов, предел 128) забег умирал
+    // навсегда на тике 3135 — в логе телефона `drawArgb код 6`, после которого
+    // Java-цикл вставал. Теперь лишние враги ждут в `spawn_queue` и выходят
+    // по мере зачистки: иначе последние порции терялись без следа.
     let d = scratch("pool");
     fs::write(
         d.join("c.json"),
         format!(
-            r#"{{"mod":"core","limits":{{"max_alive":4}},"hero":{{"hp":100,"speed":0}},
+            r#"{{"mod":"core","limits":{{"max_alive":4}},"hero":{{"hp":100000,"speed":0}},
                 "enemies":[{SLOW}],
                 "waves":[{{"id":"w1","at":1,"every":1,"bursts":5,
                            "spawns":[{{"enemy":"core:slime","count":2}}]}}]}}"#
@@ -251,7 +255,23 @@ fn a_stream_beyond_the_alive_pool_is_refused_not_silently_truncated() {
     )
     .unwrap();
     let mut b = Battle::new(load_dir(&d).unwrap()).unwrap();
-    let err = b.run(10, None).unwrap_err().to_string();
-    assert!(err.contains("пул не растёт"), "{err}");
-    assert!(err.contains("core:w1"), "отказ обязан назвать волну: {err}");
+    // Бой обязан ЕХАТЬ, а не падать; предел пула соблюдается на каждом тике.
+    // Враги неубиваемые (hp 100000, speed 0), поэтому пул освобождаем вручную —
+    // проверяется именно доспавн из очереди, а не урон.
+    for _ in 0..60 {
+        b.step_once().expect("переполнение пула не должно ронять бой");
+        assert!(
+            b.living_count() <= 4,
+            "живых {} больше предела 4 — контракт пула нарушен",
+            b.living_count()
+        );
+        b.kill_all_for_tests();
+    }
+    // Никто не потерян: весь поток рано или поздно вышел на арену.
+    let spawned = b
+        .events
+        .iter()
+        .filter(|e| matches!(e, Ev::Spawn { .. }))
+        .count();
+    assert_eq!(spawned, 10, "весь поток обязан выйти, потеряно {}", 10 - spawned);
 }

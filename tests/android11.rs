@@ -306,18 +306,24 @@ fn the_frame_target_keeps_size_and_buffer_together() {
     // и pixels ровно width*height. Разъедутся — получим ту же гонку,
     // только внутри одного класса.
     let src = read("android/app/src/main/java/com/wolf/survivor/FrameTarget.java");
+    // Буфер кадра — ПРЯМОЙ и в формате экрана: два байта на пиксель RGB565.
+    // Обычный массив в куче Java заставлял JNI делать копию 2.4 млн элементов.
     assert!(
-        src.contains("new int[width * height]"),
-        "буфер пикселей обязан быть width*height"
+        src.contains("ByteBuffer.allocateDirect(width * height * 2)"),
+        "буфер пикселей обязан быть прямым и на width*height*2 байт (RGB565)"
     );
     assert!(
-        src.contains("return width * height * 3;"),
-        "ожидаемый размер RGB обязан быть width*height*3"
+        src.contains("return width * height * 2;"),
+        "ожидаемый размер RGB565 обязан быть width*height*2"
+    );
+    assert!(
+        src.contains("Bitmap.Config.RGB_565"),
+        "Bitmap обязан быть RGB565: иначе формат буфера и картинки разойдётся"
     );
     // volatile живёт на ПОЛЕ в GameView (ссылка подменяется из другого
     // потока), а не внутри FrameTarget. Здесь проверяем, что сам класс
     // неизменяем: поля final, иначе снимок перестанет быть снимком.
-    for f in ["final Bitmap bitmap", "final int[] pixels", "final int width", "final int height"] {
+    for f in ["final Bitmap bitmap", "final ByteBuffer pixels", "final int width", "final int height", "final int stride"] {
         assert!(
             src.contains(f),
             "поле FrameTarget не final ({f}): снимок перестанет быть неизменяемым"
@@ -334,32 +340,28 @@ fn the_frame_is_converted_while_the_buffer_is_still_locked() {
     // память. На устройстве это мусор на экране, падение в libc или
     // зависание — «через раз».
     let src = read("src/ffi.rs");
-    let i = src.find("fn survivor_draw_argb")
-        .expect("нет survivor_draw_argb — пара framePtr+rgbToArgb вернулась");
+    let i = src.find("fn survivor_draw_rgb565")
+        .expect("нет survivor_draw_rgb565 — путь кадра в формат окна пропал");
     let rest = &src[i..];
     let end = rest.find("\n}\n").unwrap_or(rest.len());
     let body = &rest[..end];
 
     // Блокировка FRAME обязана быть ВНУТРИ этой функции, и указатель наружу
-    // не отдаётся: копия пишется в массив вызывающего под тем же guard-ом.
+    // не отдаётся: растеризация и вывод идут под одним guard-ом.
     assert!(
-        body.contains("FRAME.lock()"),
-        "survivor_draw_argb не берёт FRAME под блокировку — гонка с пересозданием буфера"
+        body.contains("BATTLE.lock()"),
+        "survivor_draw_rgb565 не берёт бой под блокировку — гонка с пересозданием буфера"
     );
     assert!(
-        body.contains("out.add(i)") || body.contains("copy_nonoverlapping"),
-        "survivor_draw_argb не пишет пиксели в out"
-    );
-    assert!(
-        !body.contains("as_ptr()\n    }\n") && body.contains("for i in 0..need_px"),
-        "survivor_draw_argb обязан конвертировать пиксели под блокировкой, а не отдавать указатель"
+        body.contains("draw_into_rgb565"),
+        "survivor_draw_rgb565 не рисует прямо в буфер окна"
     );
 
     // Java обязана звать ОДИН метод, а не цепочку draw -> framePtr -> rgbToArgb.
     let jv = read("android/app/src/main/java/com/wolf/survivor/GameView.java");
     assert!(
-        jv.contains("Native.drawArgb("),
-        "GameView не использует drawArgb"
+        jv.contains("Native.drawRgb565Direct("),
+        "GameView не использует drawRgb565Direct — кадр снова идёт через ARGB"
     );
     let frame_call = jv.lines()
         .filter(|l| !l.trim().starts_with("//"))
@@ -557,10 +559,10 @@ fn a_failed_frame_reports_its_code_instead_of_returning_silently() {
         body.contains("Diag.add"),
         "renderFrameOnce снова молчит: код отказа не попадёт в журнал"
     );
-    // Код drawArgb не должен теряться.
+    // Код отрисовки не должен теряться.
     assert!(
-        body.contains("int code = Native.drawArgb"),
-        "код возврата drawArgb не сохраняется — причину не узнать"
+        body.contains("int code = Native.drawRgb565Direct"),
+        "код возврата отрисовки не сохраняется — причину не узнать"
     );
     // Логирование смены кода, а не каждого кадра: иначе 60 строк в секунду.
     assert!(

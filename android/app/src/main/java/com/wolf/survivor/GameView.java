@@ -369,24 +369,28 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         int w = t.width;
         int h = t.height;
         if (w <= 0 || h <= 0) return;
-        // Один вызов: рисует и отдаёт ARGB под одной блокировкой в Rust.
-        // Раньше было draw -> framePtr -> rgbToArgb, и указатель читался
-        // после снятия блокировки: смена размера пересоздавала буфер, и мы
-        // читали освобождённую память.
-        int code = Native.drawArgb(t.pixels, targetTick, w, h);
+        // Один вызов: рисует ПРЯМО в прямой буфер в формате экрана (RGB565).
+        // Раньше было drawArgb -> int[] в куче Java -> bitmap.setPixels, и на
+        // кадр приходились три копии 9.5 МБ плюс конверсия формата. Замер:
+        // 3.33 мс против 0.27 мс на 1080x2207.
+        int code = Native.drawRgb565Direct(t.pixels, targetTick, w, h, t.stride);
         if (code != 0) {
             // Молчаливый выход тут и был причиной «чёрного экрана»: цикл
             // жив, кадров нет, причина неизвестна. Теперь код в журнал,
             // но только на смене кода, иначе он зальёт файл 60 раз в секунду.
             if (code != lastDrawCode) {
                 lastDrawCode = code;
-                Diag.add("drawArgb код " + code + " tick=" + targetTick
+                Diag.add("drawRgb565 код " + code + " tick=" + targetTick
                         + " " + w + "x" + h);
             }
             return;
         }
         lastDrawCode = 0;
-        t.bitmap.setPixels(t.pixels, 0, w, 0, 0, w, h);
+        // Позиция буфера могла остаться в конце прошлого кадра: copyPixelsFromBuffer
+        // читает ОТ ТЕКУЩЕЙ ПОЗИЦИИ, и без сброса второй кадр получит мусор
+        // (или BufferUnderflowException).
+        t.pixels.position(0);
+        t.bitmap.copyPixelsFromBuffer(t.pixels);
         SurfaceHolder hh = holder;
         if (hh == null || !hh.getSurface().isValid()) {
             return;

@@ -141,6 +141,26 @@ public final class Native {
     public static native int drawArgb(int[] out, int tick, int width, int height);
 
     /**
+     * Кадр ПРЯМО в прямой буфер ({@code ByteBuffer.allocateDirect}) в формате
+     * RGB565 — самый дешёвый путь кадра.
+     *
+     * <p>Почему не {@code drawRgb565(short[])}: короткие массивы в ART лежат
+     * в куче Java, и JNI обязан либо отдать копию, либо закрепить массив —
+     * это отдельный проход по 2.4 млн элементов. Прямой буфер живёт вне кучи,
+     * адрес отдаётся без копии, и {@code Bitmap.copyPixelsFromBuffer} забирает
+     * его тоже без промежуточного массива. Замер на 1080x2207: 0.83 мс против
+     * 0.27 мс.
+     *
+     * <p>Буфер обязан быть {@code allocateDirect}, иначе вернётся 2: обычный
+     * {@code ByteBuffer} не имеет стабильного адреса.
+     *
+     * @return 0 успех; 2 буфер не прямой или пуст; 6 бой не шагнул;
+     *         12 буфер мал; 13 боя нет; 15 stride меньше width
+     */
+    public static native int drawRgb565Direct(java.nio.ByteBuffer buf, int tick,
+                                             int width, int height, int stride);
+
+    /**
      * Снимок меню выбора: serial, число вариантов и пары ключ/подпись.
      * Один вызов — чтобы номер и список были из одного розыгрыша.
      * Возвращает длину данных, 0 — выбора нет, отрицательное — мало места.

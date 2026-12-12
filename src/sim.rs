@@ -7,6 +7,12 @@ use crate::rng::{sub_seed, Rng};
 
 const CONTACT_RADIUS_DEFAULT: i32 = 1_000;
 
+/// Потолок человекочитаемого журнала боя. Строки сверх него отбрасываются
+/// пачками, а не по одной: `drain` раз в несколько сотен строк дешевле, чем
+/// сдвиг вектора на каждый `push`. Последние строки — то, что нужно для
+/// разбора; журнал за весь забег не читает никто.
+const LOG_CAP: usize = 512;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ev {
     Spawn { wave: String, enemy: String },
@@ -375,6 +381,13 @@ pub struct Battle {
     /// пока палец занят меню или мини-игрой.
     input_blocked: bool,
     pub events: Vec<Ev>,
+    /// Человекочитаемый журнал боя — КОЛЬЦЕВОЙ.
+    ///
+    /// Было `Vec<String>` без потолка: каждая строка — аллокация, и на забеге
+    /// в 20 минут (72 000 тиков) это десятки тысяч живых строк, которые никто
+    /// не читает целиком. Теперь держим последние `LOG_CAP` строк: журнал
+    /// остаётся полезным (последние события — то, что нужно для разбора),
+    /// а память не растёт с длиной забега. Замер: 700 строк к тику 3000.
     pub log: Vec<String>,
     effects: HashMap<&'static str, ApplyFn>,
     /// Ключ выбранного класса забега. None — контент без классов.
@@ -388,6 +401,17 @@ pub struct Battle {
     /// Сколько ступеней уже пройдено (`0..=levels.len()`). Индекс в `levels`,
     /// а не номер уровня: порог следующей ступени — `levels[self.level].at`.
     level: usize,
+    /// Порции волн, которые не влезли в пул и ждут места.
+    ///
+    /// Было: превышение `limits.max_alive` возвращало ОШИБКУ, и забег умирал
+    /// навсегда — в логе телефона `drawArgb код 6 truck=2640..3403`, после
+    /// чего цикл вставал. На живом контенте это тик 3135: 4 волны просят 545
+    /// врагов при пределе 128, и третья волна просто не могла выйти.
+    /// Теперь порция не теряется и не рушит бой, а ждёт свободного слота:
+    /// волна идёт по расписанию, спавн отстаёт, контракт `alive <= max_alive`
+    /// выполняется. Очередь ограничена сверху (см. `SPAWN_QUEUE_CAP`), чтобы
+    /// «враги не убиваются» не превращалось в бесконечный поток очереди.
+    spawn_queue: std::collections::VecDeque<(usize, u32, u32)>,
 }
 
 impl Battle {
@@ -502,6 +526,7 @@ impl Battle {
             levels: content.levels,
             xp: 0,
             level: 0,
+            spawn_queue: std::collections::VecDeque::new(),
         };
         battle.fired = vec![0; battle.waves.len()];
         if !start {
@@ -1044,7 +1069,7 @@ impl Battle {
             self.apply(self.hero, ef, key)?;
         }
         let bonus = self.bonus();
-        self.log.push(format!("выбрано {key}, бонус урона {bonus}"));
+        self.note(format!("выбрано {key}, бонус урона {bonus}"));
         self.events.push(Ev::Chosen { key: key.to_string(), bonus });
         self.pending = false;
         self.offered.clear();
@@ -1064,6 +1089,9 @@ impl Battle {
         }
         self.tick += 1;
         self.spawn_due_waves()?;
+        // Отложенные порции — ПОСЛЕ плановых: слоты освободил reap прошлого
+        // тика, и голодная волна должна получить их первой.
+        self.drain_spawn_queue()?;
         self.resolve_shots()?;
         // Полёт РАНЕЕ созданных снарядов — до выстрела новых. Обратный порядок
         // дал бы попадание в тик рождения, то есть мгновенный урон.
@@ -1130,7 +1158,7 @@ impl Battle {
         hero.cur -= total;
         let after = hero.cur;
         drop(hero);
-        self.log.push(format!(
+        self.note(format!(
             "тик {}: герой коснулся {}, урон {total}, hp {after}",
             self.tick,
             names.join(", ")
@@ -1138,7 +1166,7 @@ impl Battle {
         self.events.push(Ev::Touch { damage: total, hp_after: after });
         if after <= 0 {
             self.done = true;
-            self.log.push("бой окончен: герой погиб".into());
+            self.note("бой окончен: герой погиб".into());
             self.events.push(Ev::HeroDown);
         }
         Ok(())
@@ -1219,12 +1247,19 @@ impl Battle {
 
             match best {
                 Some((_, target)) => {
-                    if let Ok(mut hp) = self.world.get::<&mut Hp>(target) {
+                    // Присвоение и запись в журнал — РАЗНЫЕ заимствования:
+                    // `world.get::<&mut Hp>` держит `&self.world` до конца
+                    // блока `if let`, а `note()` берёт `&mut self` целиком.
+                    // Поэтому забираем hp внутри блока, а журнал пишем после.
+                    let after = if let Ok(mut hp) = self.world.get::<&mut Hp>(target) {
                         hp.cur -= f.dmg;
-                        let after = hp.cur;
-                        drop(hp);
+                        Some(hp.cur)
+                    } else {
+                        None
+                    };
+                    if let Some(after) = after {
                         let name = self.name_of(target);
-                        self.log.push(format!(
+                        self.note(format!(
                             "тик {}: снаряд попал в {name}, урон {}, hp {after}",
                             self.tick, f.dmg
                         ));
@@ -1266,12 +1301,17 @@ impl Battle {
             .map(|(e, s)| (e, s.damage, s.target))
             .collect();
         for (shot, damage, target) in pending {
-            if let Ok(mut hp) = self.world.get::<&mut Hp>(target) {
+            // То же, что в полёте снаряда: hp забираем внутри блока, журнал
+            // пишем после — иначе `note()` конфликтует с займом `self.world`.
+            let after = if let Ok(mut hp) = self.world.get::<&mut Hp>(target) {
                 hp.cur -= damage;
-                let after = hp.cur;
-                drop(hp);
+                Some(hp.cur)
+            } else {
+                None
+            };
+            if let Some(after) = after {
                 let name = self.name_of(target);
-                self.log.push(format!(
+                self.note(format!(
                     "тик {}: снаряд попал в {name}, урон {damage}, hp {after}",
                     self.tick
                 ));
@@ -1423,17 +1463,17 @@ impl Battle {
             match crate::items::enemy_drop(drop_def.as_ref(), &self.loot_tables, self.seed, kill_no) {
                 Ok(Some(item)) => {
                     self.world.spawn((Pos { x, y }, ItemDrop { key: item.clone() }));
-                    self.log.push(format!("тик {}: выпал предмет {item}", self.tick));
+                    self.note(format!("тик {}: выпал предмет {item}", self.tick));
                     self.events.push(Ev::ItemDropped { item });
                 }
                 Ok(None) => {}
                 Err(e) => {
                     // Битый контент не должен ронять бой: сообщаем и живём.
-                    self.log.push(format!("тик {}: дроп не считан: {e}", self.tick));
+                    self.note(format!("тик {}: дроп не считан: {e}", self.tick));
                 }
             }
             self.world.despawn(e).ok();
-            self.log.push(format!("тик {}: убит {key}", self.tick));
+            self.note(format!("тик {}: убит {key}", self.tick));
             self.events.push(Ev::Kill { enemy: key });
         }
         Ok(())
@@ -1480,7 +1520,7 @@ impl Battle {
                 // Предмета нет в контенте — убрать с земли, иначе он висит
                 // вечно и не подбирается ни разу.
                 self.world.despawn(e).ok();
-                self.log.push(format!("предмет {key} не найден в контенте"));
+                self.note(format!("предмет {key} не найден в контенте"));
                 continue;
             };
             let have = self.inventory.stacks(&key);
@@ -1493,7 +1533,7 @@ impl Battle {
                 self.apply(self.hero, ef, &key)?;
             }
             self.world.despawn(e).ok();
-            self.log.push(format!("тик {}: поднят {key} (x{})", self.tick, have + 1));
+            self.note(format!("тик {}: поднят {key} (x{})", self.tick, have + 1));
             self.events.push(Ev::ItemTaken { item: key.clone(), stacks: have + 1 });
         }
         Ok(())
@@ -1528,7 +1568,7 @@ impl Battle {
         for (e, _) in &orbs {
             self.world.despawn(*e).ok();
         }
-        self.log.push(format!("тик {}: подбор опыта {total}", self.tick));
+        self.note(format!("тик {}: подбор опыта {total}", self.tick));
         self.events.push(Ev::Pickup { xp: total });
         self.emit_pickup()?;
         // Опыт — прогресс, а не только событие: раньше сумма нигде не жила,
@@ -1563,7 +1603,7 @@ impl Battle {
             for ef in &effects {
                 self.apply(self.hero, ef, &label)?;
             }
-            self.log.push(format!(
+            self.note(format!(
                 "тик {}: уровень {}, опыт {}",
                 self.tick, self.level, self.xp
             ));
@@ -1601,6 +1641,9 @@ impl Battle {
         for index in due {
             let k = self.fired[index];
             self.fired[index] = k + 1;
+            // Не влезла — остаток (или вся порция) уже в `spawn_queue`;
+            // `fired` всё равно растёт: волна идёт по расписанию, отстаёт
+            // только ФИЗИЧЕСКИЙ выход врагов на арену.
             self.spawn_wave_burst(index, k)?;
         }
         Ok(())
@@ -1658,7 +1701,7 @@ impl Battle {
         }
         if self.wave_index + 1 >= self.waves.len() {
             self.done = true;
-            self.log.push("бой окончен".into());
+            self.note("бой окончен".into());
             self.events.push(Ev::Done);
             return Ok(());
         }
@@ -1707,7 +1750,7 @@ impl Battle {
         if let Some(n) = self.fired.get_mut(self.wave_index) {
             *n = 1;
         }
-        self.spawn_wave_burst(self.wave_index, 0)
+        self.spawn_wave_burst(self.wave_index, 0).map(|_| ())
     }
 
     /// Все ли порции всех волн уже вышли. Победа на расписании — это не «волна
@@ -1735,7 +1778,7 @@ impl Battle {
         // это пауза между волнами, и по правилам жанра здесь открывается выбор улучшения.
         if all_spawned {
             self.done = true;
-            self.log.push("бой окончен".into());
+            self.note("бой окончен".into());
             self.events.push(Ev::Done);
             return Ok(());
         }
@@ -1749,6 +1792,20 @@ impl Battle {
             self.open_choice();
         }
         Ok(())
+    }
+
+    /// Записать строку в журнал боя с соблюдением потолка `LOG_CAP`.
+    ///
+    /// Единая точка записи: 16 мест в файле писали в `self.log` напрямую, и
+    /// любой пропущенный `push` вернул бы неограниченный рост памяти.
+    fn note(&mut self, line: String) {
+        self.log.push(line);
+        // Чистим пачкой: сдвиг вектора на каждый push стоил бы дороже
+        // самой записи, а лишние 256 строк памяти не значат ничего.
+        if self.log.len() > LOG_CAP * 2 {
+            let drop = self.log.len() - LOG_CAP;
+            self.log.drain(0..drop);
+        }
     }
 
     /// Открыть предложение улучшений: N из пула, выбор по сиду забега.
@@ -1776,7 +1833,7 @@ impl Battle {
         self.pending = true;
         self.offered = options.clone();
         self.choice_index += 1;
-        self.log.push(format!("выбор: {}", options.join(", ")));
+        self.note(format!("выбор: {}", options.join(", ")));
         self.offered_at_spawned = Some(self.spawned_so_far);
         self.events.push(Ev::Choice { options });
     }
@@ -1784,31 +1841,40 @@ impl Battle {
     /// Одна порция спавна волны. Свой поток случайности на (волна, порция):
     /// иначе порции одного потока вставали бы в одинаковые точки, а число
     /// выстрелов сдвигало бы раскладку следующих волн.
-    fn spawn_wave_burst(&mut self, index: usize, burst: u32) -> Result<(), PlayError> {
+    ///
+    /// Возвращает `true`, если порция вышла целиком. Не влезла в пул — остаток
+    /// уходит в `spawn_queue` и будет доспан позже, когда освободятся слоты.
+    /// Раньше здесь был `Err`, и волна, которая просит больше `max_alive`,
+    /// навсегда останавливала забег (на живом контенте — тик 3135).
+    fn spawn_wave_burst(&mut self, index: usize, burst: u32) -> Result<bool, PlayError> {
+        self.spawn_wave_burst_from(index, burst, 0)
+    }
+
+    /// Доспавн порции с уже вышедшего номера врага.
+    ///
+    /// `start_n` — сколько врагов этой порции уже вышло. Поток случайности
+    /// проматывается заново от нуля до `start_n`, поэтому точка каждого
+    /// следующего врага та же, что была бы при непрерывном спавне: отложенный
+    /// спавн не сдвигает раскладку.
+    fn spawn_wave_burst_from(
+        &mut self,
+        index: usize,
+        burst: u32,
+        start_n: u32,
+    ) -> Result<bool, PlayError> {
         let wave = self.waves.get(index).cloned().ok_or_else(|| PlayError {
             detail: "нет волны".into(),
             key: index.to_string(),
         })?;
-        let mut n = 0i32;
-        let mut total = 0u32;
+        let mut n = 0u32;
         let stream = (index as u64) * 1_000_000 + burst as u64;
         let mut spawn_rng = Rng::new(sub_seed(self.seed, "spawn", stream));
+        // Сколько слотов осталось до предела пула. Считается ОДИН раз на порцию:
+        // живые до неё не меняются, пока она спавнит.
+        let mut room = (self.limits.max_alive as usize)
+            .saturating_sub(self.living_count());
+        let (hx, hy) = self.hero_pos();
         for spawn in &wave.spawns {
-            total += spawn.count;
-            // Пул фиксированного размера: переполнение — отказ, а не рост.
-            // Считаем живых на момент спавна, а не только размер порции —
-            // иначе поток из четырёх порций по 40 при пределе 128 проскочит
-            // предел на второй порции.
-            let alive = self.living_count() as u32 + total;
-            if alive > self.limits.max_alive {
-                return Err(PlayError {
-                    detail: format!(
-                        "волна просит {alive} живых при пределе {}, пул не растёт",
-                        self.limits.max_alive
-                    ),
-                    key: wave.key.clone(),
-                });
-            }
             let def = self.enemies.get(&spawn.enemy).cloned().ok_or_else(|| PlayError {
                 detail: "битая ссылка на врага".into(),
                 key: spawn.enemy.clone(),
@@ -1823,7 +1889,7 @@ impl Battle {
                 let pos = if self.seed == 0 && self.look.debug_spawn_x != 0 {
                     // Детерминированная точка из ДАННЫХ: так тесты контакта
                     // ставят врага ровно там, где им нужно. Игра это не задаёт.
-                    Pos { x: self.look.debug_spawn_x, y: n * 5_000 }
+                    Pos { x: self.look.debug_spawn_x, y: (n as i32) * 5_000 }
                 } else if self.seed == 0 {
                     // Без сида, но и без отладочной точки — кольцо вокруг
                     // героя, угол детерминированный. Раньше здесь стояла
@@ -1831,14 +1897,14 @@ impl Battle {
                     // были за кадром всё время («враг только 1»).
                     let radius = if self.limits.spawn_outer > self.limits.spawn_inner {
                         self.limits.spawn_inner
-                            + (n % 32) * (self.limits.spawn_outer - self.limits.spawn_inner) / 32
+                            + (n as i32 % 32) * (self.limits.spawn_outer - self.limits.spawn_inner) / 32
                     } else {
                         self.limits.spawn_inner
                     };
                     let a = (n as f32) * 0.618_f32;
                     Pos {
-                        x: (radius as f32 * a.cos()) as i32,
-                        y: (radius as f32 * a.sin()) as i32,
+                        x: hx + (radius as f32 * a.cos()) as i32,
+                        y: hy + (radius as f32 * a.sin()) as i32,
                     }
                 } else {
                     let angle =
@@ -1853,11 +1919,28 @@ impl Battle {
                     // оставляем в пределах кольца как выбрал сид.
                     let drift = (n as f32) * 0.618_f32;
                     let a = angle + drift;
+                    // КОЛЬЦО ВОКРУГ ГЕРОЯ, а не вокруг мирового нуля. Пока
+                    // центр был в нуле, убегающий герой оставлял позади всю
+                    // арену: замер — стоя на месте 77 убийств, убегая 4, а
+                    // ближайший враг в 18151 единице за кадром.
                     Pos {
-                        x: (radius as f32 * a.cos()) as i32,
-                        y: (radius as f32 * a.sin()) as i32,
+                        x: hx + (radius as f32 * a.cos()) as i32,
+                        y: hy + (radius as f32 * a.sin()) as i32,
                     }
                 };
+                n += 1;
+                // Проматываем уже вышедших: их точка не нужна, но поток
+                // случайности обязан идти тем же путём, иначе отложенный
+                // спавн сдвинул бы раскладку.
+                if n <= start_n {
+                    continue;
+                }
+                if room == 0 {
+                    // Пул полон. Остаток порции — в очередь, а не в ошибку.
+                    self.spawn_queue.push_back((index, burst, n - 1));
+                    return Ok(false);
+                }
+                room -= 1;
                 let hp = Hp { cur: def.hp };
                 let mv = Move { base: def.speed, mul_milli: 1000, until: 0 };
                 let tag = Tag { key: def.key.clone() };
@@ -1874,12 +1957,30 @@ impl Battle {
                     self.world.spawn((pos, hp, mv, tag, touch, from, mind));
                 }
                 self.spawned_so_far += 1;
-                self.log.push(format!("волна {}: спавн {}", wave.key, def.key));
+                self.note(format!("волна {}: спавн {}", wave.key, def.key));
                 self.events.push(Ev::Spawn {
                     wave: wave.key.clone(),
                     enemy: def.key.clone(),
                 });
-                n += 1;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Доспавнить отложенные порции, пока есть место.
+    ///
+    /// Зовётся в начале тика: слоты освободил `reap` прошлого тика. Очередь
+    /// обходится с головы, поэтому волны выходят в том порядке, в каком
+    /// объявлены, и голодная первая волна не обгоняется поздними.
+    fn drain_spawn_queue(&mut self) -> Result<(), PlayError> {
+        while let Some(&(index, burst, start_n)) = self.spawn_queue.front() {
+            if self.living_count() >= self.limits.max_alive as usize {
+                break;
+            }
+            self.spawn_queue.pop_front();
+            // Не вышла целиком — снова в голову, чтобы не потерять остаток.
+            if !self.spawn_wave_burst_from(index, burst, start_n)? {
+                break;
             }
         }
         Ok(())

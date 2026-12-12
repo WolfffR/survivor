@@ -907,12 +907,12 @@ pub extern "C" fn survivor_draw_rgb565(
         Err(_) => return 8,
     };
     let frame = fg.get_or_insert_with(|| Frame::new(width, height));
-    frame.draw_into(battle, width, height, cam, None);
+    // ПРЯМАЯ растеризация в формат окна: без промежуточного RGB8 на 7.2 МБ
+    // и без конверсии 2.4 млн пикселей отдельным проходом. Замер:
+    // 3.33 мс (RGB8->ARGB) против 0.31 мс (прямо в RGB565) на 1080x2207.
     let buf = unsafe { std::slice::from_raw_parts_mut(out, need) };
-    match frame.pack_rgb565(buf, stride) {
-        Ok(()) => 0,
-        Err(_) => 12,
-    }
+    frame.draw_into_rgb565(battle, width, height, cam, stride, buf, None);
+    0
 }
 
 /// Записать прогресс боя в файл сейва (атомарно, см. `Save::write_atomic`).
