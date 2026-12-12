@@ -93,6 +93,7 @@ pub struct Battle {
     hero_dir: (i32, i32),
     seed: u64,
     limits: crate::content::Limits,
+    look: crate::content::Look,
     /// Ключи, показанные в текущем предложении. Читает UI, не разыгрывает заново.
     offered: Vec<String>,
     /// Номер предложения: свой поток случайности на каждое.
@@ -129,6 +130,7 @@ impl Battle {
             hero_dir: (0, 0),
             seed: content.seed,
             limits: content.limits,
+            look: content.look,
             offered: Vec::new(),
             choice_index: 0,
             tick: 0,
@@ -224,6 +226,16 @@ impl Battle {
 
     pub fn hero_speed(&self) -> i32 {
         self.hero_speed
+    }
+
+    /// Как выглядит игра. Только рендер, на бой не влияет.
+    pub fn look(&self) -> crate::content::Look {
+        self.look
+    }
+
+    /// Мировых единиц на пиксель экрана — из контента.
+    pub fn camera_zoom(&self) -> f32 {
+        self.limits.camera_zoom
     }
 
     /// Сколько врагов сейчас живо. Только враги: у героя тоже есть Pos и Hp,

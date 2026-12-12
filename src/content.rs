@@ -151,6 +151,39 @@ pub struct Content {
     pub seed: u64,
     /// Числовые правила мира. Меняются из JSON, без пересборки кода.
     pub limits: Limits,
+    /// Как выглядит игра. Только картинка: на исход боя не влияет.
+    pub look: Look,
+}
+
+/// Внешний вид. Всё здесь — только для рендера.
+///
+/// Критерий, по которому числа попали сюда, а не в `Limits`: автор мода
+/// должен менять это без пересборки, и это НЕ влияет на столкновения.
+/// Радиус попадания живёт в `Limits.contact_radius` и измеряется в мировых
+/// единицах; радиус рисунка — в пикселях экрана. Смена скина не двинет бой.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    pub bg: [u8; 3],
+    pub hero_color: [u8; 3],
+    pub enemy_color: [u8; 3],
+    pub shot_color: [u8; 3],
+    pub hero_radius: i32,
+    pub enemy_radius: i32,
+    pub shot_radius: i32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            bg: [12, 12, 16],
+            hero_color: [80, 200, 255],
+            enemy_color: [230, 80, 70],
+            shot_color: [255, 210, 80],
+            hero_radius: 6,
+            enemy_radius: 5,
+            shot_radius: 2,
+        }
+    }
 }
 
 /// То, что раньше было константами в коде. Теперь это данные:
@@ -170,6 +203,9 @@ pub struct Limits {
     /// Сколько улучшений показывать в одном предложении. Это правило игры,
     /// а не размер меню: пул может быть любого размера.
     pub choice_count: u32,
+    /// Мировых единиц на пиксель экрана. Меняется из JSON: на большом экране
+    /// нужно видеть больше мира, на маленьком — меньше.
+    pub camera_zoom: f32,
 }
 
 impl Default for Limits {
@@ -181,6 +217,7 @@ impl Default for Limits {
             max_spawn: 64,
             max_effects_per_spell: 32,
             choice_count: 3,
+            camera_zoom: 0.0008,
         }
     }
 }
@@ -226,6 +263,7 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
     let mut hero: Option<(i32, i32, String)> = None;
     let mut seed: Option<(u64, String)> = None;
     let mut limits = Limits::default();
+    let mut look = Look::default();
 
     for (path, file) in &paths {
         let text = fs::read_to_string(path)
@@ -272,6 +310,47 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
             lim!("max_spawn", max_spawn, u32, 1);
             lim!("max_effects_per_spell", max_effects_per_spell, u32, 1);
             lim!("choice_count", choice_count, u32, 1);
+            if let Some(v) = l.get("camera_zoom") {
+                let n = v.as_f64().ok_or_else(|| err(file, "limits.camera_zoom", "должно быть числом"))?;
+                if !(n > 0.0) {
+                    return Err(err(file, "limits.camera_zoom", "должно быть > 0"));
+                }
+                limits.camera_zoom = n as f32;
+            }
+        }
+        if let Some(v) = root.get("look") {
+            fn color(v: &Value, file: &str, name: &str) -> Result<[u8; 3], LoadError> {
+                let a = v.as_array().ok_or_else(|| err(file, name, "цвет — массив из 3 чисел 0..255"))?;
+                if a.len() != 3 {
+                    return Err(err(file, name, "цвет — ровно 3 числа"));
+                }
+                let mut out = [0u8; 3];
+                for (i, item) in a.iter().enumerate() {
+                    let n = item.as_u64().ok_or_else(|| err(file, name, "компонент цвета — число"))?;
+                    if n > 255 {
+                        return Err(err(file, name, "компонент цвета вне 0..255"));
+                    }
+                    out[i] = n as u8;
+                }
+                Ok(out)
+            }
+            if let Some(c) = v.get("bg") { look.bg = color(c, file, "look.bg")?; }
+            if let Some(c) = v.get("hero_color") { look.hero_color = color(c, file, "look.hero_color")?; }
+            if let Some(c) = v.get("enemy_color") { look.enemy_color = color(c, file, "look.enemy_color")?; }
+            if let Some(c) = v.get("shot_color") { look.shot_color = color(c, file, "look.shot_color")?; }
+            for (name, field) in [("hero_radius", 0usize), ("enemy_radius", 1), ("shot_radius", 2)] {
+                if let Some(n) = v.get(name) {
+                    let k = n.as_i64().ok_or_else(|| err(file, name, "радиус — целое"))?;
+                    if !(0..=256).contains(&k) {
+                        return Err(err(file, name, "радиус вне 0..256"));
+                    }
+                    match field {
+                        0 => look.hero_radius = k as i32,
+                        1 => look.enemy_radius = k as i32,
+                        _ => look.shot_radius = k as i32,
+                    }
+                }
+            }
         }
         if let Some(h) = root.get("hero") {
             let hp = h.get("hp").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
@@ -368,6 +447,7 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
         hero_speed: hero.map(|(_, speed, _)| speed).unwrap_or(0),
         seed: seed.map(|(n, _)| n).unwrap_or(0),
         limits,
+        look,
     })
 }
 

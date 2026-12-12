@@ -98,7 +98,7 @@ pub extern "C" fn survivor_render_frame(
         return 6;
     }
     let (hx, hy) = battle.hero_pos();
-    let cam = Camera::new(hx, hy, 0.0008);
+    let cam = Camera::new(hx, hy, battle.camera_zoom());
 
     // Геометрия не меняется между кадрами: держим буфер, а не выделяем 7.4 МБ заново.
     let mut fg = match FRAME.lock() {
@@ -314,7 +314,7 @@ pub extern "C" fn survivor_draw(tick: u32, width: u32, height: u32) -> i32 {
         return 6;
     }
     let (hx, hy) = battle.hero_pos();
-    let cam = Camera::new(hx, hy, 0.0008);
+    let cam = Camera::new(hx, hy, battle.camera_zoom());
     let mut fg = match FRAME.lock() {
         Ok(g) => g,
         Err(_) => return 8,
@@ -354,7 +354,7 @@ pub extern "C" fn survivor_render_rgb(
         return 6;
     }
     let (hx, hy) = battle.hero_pos();
-    let cam = Camera::new(hx, hy, 0.0008);
+    let cam = Camera::new(hx, hy, battle.camera_zoom());
 
     let mut fg = match FRAME.lock() {
         Ok(g) => g,

@@ -63,24 +63,51 @@ impl Frame {
     /// Переиспользовать буфер под новый кадр: та же геометрия — только заливка
     /// фона, без выделения 7.4 МБ заново. Замер: p99 1.44 → 0.36 мс (4×).
     pub fn reuse(&mut self, width: u32, height: u32) {
+        self.reuse_with_bg(width, height, BG);
+    }
+
+    /// То же, но фон задаётся контентом.
+    pub fn reuse_with_bg(&mut self, width: u32, height: u32, bg: [u8; 3]) {
         if self.width == width && self.height == height && self.pixels.len() == (width * height * 3) as usize {
-            self.clear();
+            self.clear(bg);
             return;
         }
-        *self = Self::new(width, height);
+        let mut f = Self::new(width, height);
+        if bg != BG {
+            f.fill_bg(bg);
+        }
+        *self = f;
+    }
+
+    /// Залить фоном весь кадр, включая первый кадр с нестандартным фоном.
+    fn fill_bg(&mut self, bg: [u8; 3]) {
+        let stride = (self.width * 3) as usize;
+        if stride == 0 || self.pixels.len() != stride * self.height as usize {
+            return;
+        }
+        for chunk in self.pixels[..stride].chunks_exact_mut(3) {
+            chunk.copy_from_slice(&bg);
+        }
+        let total = self.pixels.len();
+        let mut filled = stride;
+        while filled < total {
+            let n = filled.min(total - filled);
+            self.pixels.copy_within(0..n, filled);
+            filled += n;
+        }
     }
 
     /// Залить фоном, не трогая размер и не выделяя память.
-    fn clear(&mut self) {
+    fn clear(&mut self, bg: [u8; 3]) {
         let stride = (self.width * 3) as usize;
         let total = stride * self.height as usize;
         if stride == 0 || self.pixels.len() != total {
             return;
         }
-        // Первая строка — из BG, остальное — удвоением: логарифм числа строк
+        // Первая строка — из фона, остальное — удвоением: логарифм числа строк
         // копирований вместо одной копии на строку (2400 копий → 12).
         for chunk in self.pixels[..stride].chunks_exact_mut(3) {
-            chunk.copy_from_slice(&BG);
+            chunk.copy_from_slice(&bg);
         }
         let mut filled = stride;
         while filled < total {
@@ -186,19 +213,22 @@ impl Frame {
         cam: Camera,
         override_x: Option<i32>,
     ) {
-        self.reuse(width, height);
+        // Вид берётся из контента: мод меняет палитру и размеры без пересборки.
+        // На столкновения это не влияет — они считаются в мировых единицах.
+        let look = battle.look();
+        self.reuse_with_bg(width, height, look.bg);
         let (hx, hy) = battle.hero_pos();
         let (hpx, hpy) = cam.to_screen(hx, hy, width, height);
-        self.disc(hpx, hpy, HERO_RADIUS, HERO_COLOR);
+        self.disc(hpx, hpy, look.hero_radius, look.hero_color);
 
         for (_, ex, ey) in battle.enemies_xy() {
             let x = override_x.unwrap_or(ex);
             let (px, py) = cam.to_screen(x, ey, width, height);
-            self.disc(px, py, ENEMY_RADIUS, ENEMY_COLOR);
+            self.disc(px, py, look.enemy_radius, look.enemy_color);
         }
         for (sx, sy) in battle.shots_xy() {
             let (px, py) = cam.to_screen(sx, sy, width, height);
-            self.disc(px, py, SHOT_RADIUS, SHOT_COLOR);
+            self.disc(px, py, look.shot_radius, look.shot_color);
         }
     }
 
