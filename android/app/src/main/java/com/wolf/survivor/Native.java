@@ -78,6 +78,34 @@ public final class Native {
     /** Довести бой до абсолютного тика без отрисовки. */
     public static native int runTo(int tick);
 
+    /**
+     * Самый быстрый путь отрисовки: довести бой до тика, нарисовать кадр
+     * ВНУТРИ библиотеки и ничего не копировать. Затем взять буфер через
+     * framePtr() и показать его на экране.
+     *
+     * <p>Не кодирует PNG: злиб тратит 73–89% времени кадра, а для показа
+     * на экране он не нужен.
+     *
+     * @return 0 успех; 6 бой не смог шагнуть; 13 бой не открыт
+     */
+    public static native int draw(int tick, int width, int height);
+
+    /**
+     * Указатель на внутренний буфер последнего кадра (RGB8, width*height*3).
+     * Валиден до следующего draw/renderFrame/reset. Длину пишет в outLen[0].
+     *
+     * @return адрес или 0, если кадра ещё нет
+     */
+    public static native long framePtr(int[] outLen);
+
+    /**
+     * То же, но с копией кадра в память вызывающего. Нужно, если буфер
+     * библиотеки нельзя отдать на экран напрямую.
+     *
+     * @return 0 успех; 12 буфер мал; 13 бой не открыт
+     */
+    public static native int renderRgb(byte[] out, int tick, int width, int height);
+
     /** Текущий бонус урона героя. -1 если бой не открыт. */
     public static native int bonus();
 
@@ -98,6 +126,8 @@ public final class Native {
             case 9: return "no battle open";
             case 10: return "direction outside -1..1";
             case 11: return "choice not open or key not offered";
+            case 12: return "buffer too small";
+            case 13: return "battle not open";
             case -1: return "content load failed";
             default: return "unknown code " + code;
         }

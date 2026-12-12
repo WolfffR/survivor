@@ -296,6 +296,104 @@ pub extern "C" fn survivor_kill_all() -> i32 {
     }
 }
 
+/// Довести бой до тика, нарисовать кадр во ВНУТРЕННИЙ буфер и ничего не
+/// копировать. Затем забрать указатель через survivor_frame_ptr.
+/// Это самый быстрый путь: нет ни PNG, ни копии 7.4 МБ.
+/// 0 при успехе; 13 если бой не открыт; 6 если бой не смог шагнуть.
+#[no_mangle]
+pub extern "C" fn survivor_draw(tick: u32, width: u32, height: u32) -> i32 {
+    let mut g = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    let battle = match g.as_mut() {
+        Some(b) => b,
+        None => return 13,
+    };
+    if battle.run(tick, None).is_err() {
+        return 6;
+    }
+    let (hx, hy) = battle.hero_pos();
+    let cam = Camera::new(hx, hy, 0.0008);
+    let mut fg = match FRAME.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    let frame = fg.get_or_insert_with(|| Frame::new(width, height));
+    frame.draw_into(battle, width, height, cam, None);
+    0
+}
+
+/// Довести бой до тика `tick`, нарисовать кадр и отдать СЫРОЙ буфер RGB
+/// в память вызывающего. Никакого PNG: кодирование zlib — 73–89% времени
+/// кадра (замер examples/prof_png.rs), приложению оно не нужно, если кадр
+/// рисуется на экран напрямую.
+///
+/// out — буфер минимум width*height*3 байт (RGB8, построчно).
+/// 0 при успехе; 12 если буфер мал; 13 если бой не открыт.
+#[no_mangle]
+pub extern "C" fn survivor_render_rgb(
+    out: *mut u8,
+    cap: u32,
+    tick: u32,
+    width: u32,
+    height: u32,
+) -> i32 {
+    if out.is_null() {
+        return 2;
+    }
+    let mut g = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    let battle = match g.as_mut() {
+        Some(b) => b,
+        None => return 13,
+    };
+    if battle.run(tick, None).is_err() {
+        return 6;
+    }
+    let (hx, hy) = battle.hero_pos();
+    let cam = Camera::new(hx, hy, 0.0008);
+
+    let mut fg = match FRAME.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    let frame = fg.get_or_insert_with(|| Frame::new(width, height));
+    frame.draw_into(battle, width, height, cam, None);
+
+    let need = frame.pixels.len();
+    if (cap as usize) < need {
+        return 12;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(frame.pixels.as_ptr(), out, need);
+    }
+    0
+}
+
+/// Указатель на внутренний буфер последнего кадра — без копирования.
+/// Валиден до следующего вызова, который меняет кадр (render_rgb,
+/// render_frame, reset). Длину отдаёт через out_len, если он не нулевой.
+/// Возвращает нуль, если кадра ещё нет.
+#[no_mangle]
+pub extern "C" fn survivor_frame_ptr(out_len: *mut u32) -> *const u8 {
+    let fg = match FRAME.lock() {
+        Ok(g) => g,
+        Err(_) => return std::ptr::null(),
+    };
+    match fg.as_ref() {
+        Some(f) => {
+            if !out_len.is_null() {
+                unsafe { *out_len = f.pixels.len() as u32 };
+            }
+            f.pixels.as_ptr()
+        }
+        None => std::ptr::null(),
+    }
+}
+
 /// Сколько живых врагов в бою из каталога. -1 при ошибке загрузки.
 #[no_mangle]
 pub extern "C" fn survivor_enemy_count(content_dir: *const std::os::raw::c_char) -> i32 {

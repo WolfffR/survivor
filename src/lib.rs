@@ -70,6 +70,20 @@ pub fn ffi_tick_to(tick: u32) -> i32 {
     ffi::survivor_run_to(tick)
 }
 
+pub fn ffi_draw(tick: u32, width: u32, height: u32) -> i32 {
+    ffi::survivor_draw(tick, width, height)
+}
+
+pub fn ffi_render_rgb(out: &mut [u8], tick: u32, width: u32, height: u32) -> i32 {
+    ffi::survivor_render_rgb(out.as_mut_ptr(), out.len() as u32, tick, width, height)
+}
+
+pub fn ffi_frame_ptr() -> (usize, u32) {
+    let mut len = 0u32;
+    let p = ffi::survivor_frame_ptr(&mut len);
+    (p as usize, len)
+}
+
 pub fn ffi_bonus() -> i32 {
     ffi::survivor_bonus()
 }
