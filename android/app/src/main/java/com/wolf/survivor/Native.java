@@ -193,6 +193,14 @@ public final class Native {
      */
     public static native int flags(int[] out);
 
+    /**
+     * Состояние для экрана: [hp, hp_max, xp, xp_next, level, tick, enemies].
+     *
+     * Отдельно от state: в старом массиве нет максимума hp и порога опыта,
+     * а без них полосы не нарисовать — нечего взять в знаменатель.
+     */
+    public static native int hud(int[] out);
+
     /** Текущий бонус урона героя. -1 если бой не открыт. */
     public static native int bonus();
 

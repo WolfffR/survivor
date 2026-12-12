@@ -60,6 +60,10 @@ pub fn ffi_choose_at(serial: u64, key: &std::ffi::CStr) -> i32 {
     ffi::survivor_choose_at(serial, key.as_ptr())
 }
 
+pub fn ffi_hud(out: &mut [i32; 7]) -> i32 {
+    ffi::survivor_hud(out.as_mut_ptr(), 7)
+}
+
 pub fn ffi_state(out: &mut [i32; 7]) -> i32 {
     ffi::survivor_state(out.as_mut_ptr(), out.len() as u32)
 }

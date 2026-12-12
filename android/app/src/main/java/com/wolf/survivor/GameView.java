@@ -408,6 +408,11 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
             // в строку. Рисуем после кадра, в том же Canvas.
             refreshMenu();
             overlay.draw(canvas, menu, w, h);
+            if (runOver) {
+                drawDeathScreen(canvas);
+            } else {
+                drawHud(canvas);
+            }
             drawUpdateButton(canvas);
             // Отметка кадра ОБЯЗАНА быть здесь: без неё сторож считает игру
             // зависшей, даже когда кадры идут. Именно это и было в логах
@@ -443,6 +448,12 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         // иначе герой «дёргается» в мёртвой игре и ничего не происходит.
         if (failed && e.getActionMasked() == MotionEvent.ACTION_DOWN) {
             recover();
+            return true;
+        }
+        // Экран смерти: тап начинает новый забег. Раньше здесь не было
+        // ничего, и игра после гибели выглядела зависшей.
+        if (runOver && e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            restartRun();
             return true;
         }
         // Пока открыто меню, палец выбирает строку, а не двигает героя.
@@ -546,6 +557,206 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     }
 
     /** Статус обновления отдельной строкой: версия остаётся видимой. */
+    // ── HUD ──────────────────────────────────────────────────────────────
+    /** Массив состояния для HUD: hp, hp_max, xp, xp_next, level, tick, enemies. */
+    private final int[] hudBuf = new int[7];
+    /** Бой окончен: рисовать экран смерти вместо молчания. */
+    private volatile boolean runOver;
+    /**
+     * Путь к каталогу контента. Нужен для перезапуска: `Native.open` требует
+     * его заново, а GameView сам его не знает — распаковкой занимается
+     * MainActivity.
+     */
+    private String contentDir = "";
+
+    /** Задать путь к контенту: без него перезапуск после гибели невозможен. */
+    public void setContentDir(String dir) {
+        contentDir = dir == null ? "" : dir;
+    }
+    private final Paint hudPaint = new Paint();
+    private final Paint barBg = new Paint();
+    private final Paint barHp = new Paint();
+    private final Paint barXp = new Paint();
+    /**
+     * Максимум hp за ВСЮ игру: полоса не должна дёргаться, когда hp
+     * поднимается улучшением. Иначе «здоровье +20» рисуется как полная
+     * полоса заново, и рост запаса не виден.
+     */
+    private int hpMaxSeen = 1;
+    private boolean hudReady;
+
+    /**
+     * Новый забег после гибели: сбросить бой, перечитать контент, снять флаг.
+     *
+     * `reset` обнуляет состояние, `open` заново грузит контент — именно так
+     * приложение стартует, поэтому путь тот же и не расходится с запуском.
+     */
+    private void restartRun() {
+        try {
+            Diag.add("перезапуск после гибели");
+            Native.reset();
+            int code = Native.open(contentDir);
+            if (code != 0) {
+                Diag.add("перезапуск: open код " + code);
+                failLoop("не удалось начать заново, код " + code);
+                return;
+            }
+            runOver = false;
+            hpMaxSeen = 1;
+            hudBuf[0] = 0;
+            hudBuf[5] = 0;
+            touchActive = false;
+            Native.setMove(0, 0);
+            lastFrameAtMs = System.currentTimeMillis();
+        } catch (Throwable e) {
+            Diag.add("перезапуск упал: " + e.getClass().getSimpleName());
+            failLoop("перезапуск упал: " + e.getMessage());
+        }
+    }
+
+    private void initHudPaints() {
+        if (hudReady) {
+            return;
+        }
+        hudPaint.setAntiAlias(true);
+        hudPaint.setTextSize(34f);
+        hudPaint.setColor(0xFFFFFFFF);
+        hudPaint.setShadowLayer(4f, 0f, 2f, 0xFF000000);
+
+        barBg.setColor(0x99000000);
+        barHp.setColor(0xFFE05252);   // цвет врага: связь «опасность»
+        barXp.setColor(0xFF4FC3F7);   // цвет героя: связь «свой прогресс»
+        hudReady = true;
+    }
+
+    /**
+     * Полосы и цифры поверх кадра.
+     *
+     * Здоровье — сверху слева полосой, опыт — тонкой полосой под ней.
+     * Уровень и время — справа. Полосы длиной в треть экрана: короче не
+     * читается на 6 дюймах, длиннее перекрывает бой.
+     */
+    /**
+     * Экран смерти: затемнение, итог и приглашение начать заново.
+     *
+     * Рисуется ПОВЕРХ кадра, поэтому бой видно под ним — игрок понимает, где
+     * погиб. Кнопка «заново» не нужна: тап по любому месту экрана, как в
+     * жанре, где правая рука и так на экране.
+     */
+    private void drawDeathScreen(Canvas canvas) {
+        if (!runOver) {
+            return;
+        }
+        initHudPaints();
+        float w = getWidth();
+        float h = getHeight();
+
+        Paint dim = new Paint();
+        dim.setColor(0xCC000000);
+        canvas.drawRect(0, 0, w, h, dim);
+
+        Paint big = new Paint();
+        big.setAntiAlias(true);
+        big.setTextAlign(Paint.Align.CENTER);
+        big.setTextSize(Math.max(64f, w * 0.13f));
+        big.setColor(0xFFFF5252);
+        big.setFakeBoldText(true);
+        canvas.drawText("ТЫ ПОГИБ", w / 2f, h * 0.42f, big);
+
+        Paint mid = new Paint();
+        mid.setAntiAlias(true);
+        mid.setTextAlign(Paint.Align.CENTER);
+        mid.setTextSize(Math.max(30f, w * 0.055f));
+        mid.setColor(0xFFE0E0E0);
+        int secs = hudBuf[5] / 60;
+        canvas.drawText(
+                String.format(java.util.Locale.US, "прожил %d:%02d   ур. %d",
+                        secs / 60, secs % 60, hudBuf[4]),
+                w / 2f, h * 0.50f, mid);
+
+        Paint hint = new Paint();
+        hint.setAntiAlias(true);
+        hint.setTextAlign(Paint.Align.CENTER);
+        hint.setTextSize(Math.max(28f, w * 0.048f));
+        hint.setColor(0xFF9E9E9E);
+        // Медленное мигание: статичный текст читается как «зависло».
+        float alpha = 0.55f + 0.45f * (float) Math.abs(
+                Math.sin(System.currentTimeMillis() / 700.0));
+        hint.setAlpha((int) (255 * alpha));
+        canvas.drawText("тапни, чтобы начать заново", w / 2f, h * 0.62f, hint);
+    }
+
+    private void drawHud(Canvas canvas) {
+        if (Native.hud(hudBuf) != 0) {
+            return;
+        }
+        // Бой окончен, когда hp <= 0. Флаг ставим здесь, в единственном месте,
+        // где состояние известно: иначе экран смерти не появится никогда.
+        if (hudBuf[0] <= 0) {
+            runOver = true;
+        }
+        initHudPaints();
+        int hp = hudBuf[0];
+        int hpMax = Math.max(1, hudBuf[1]);
+        int xp = hudBuf[2];
+        int xpNext = Math.max(1, hudBuf[3]);
+        int level = hudBuf[4];
+        int tick = hudBuf[5];
+        if (hpMax > hpMaxSeen) {
+            hpMaxSeen = hpMax;
+        }
+
+        float w = getWidth();
+        float barW = w * 0.42f;
+        float x0 = 20f;
+        // Верхняя зона занята версией и кнопкой обновления — начинаем ниже.
+        float y0 = 108f;
+        float barH = 26f;
+
+        // ── здоровье ──
+        canvas.drawRoundRect(x0 - 4, y0 - 4, x0 + barW + 4, y0 + barH + 4, 8f, 8f, barBg);
+        float hpFrac = Math.max(0f, Math.min(1f, (float) hp / (float) hpMaxSeen));
+        if (hpFrac > 0f) {
+            canvas.drawRoundRect(x0, y0, x0 + barW * hpFrac, y0 + barH, 6f, 6f, barHp);
+        }
+        canvas.drawText(hp + "/" + hpMaxSeen, x0 + 10, y0 + barH - 7, hudPaint);
+
+        // ── опыт: от предыдущего порога к следующему, чтобы полоса не
+        //    прыгала на 0 в момент уровня ──
+        float y1 = y0 + barH + 12f;
+        int xpPrev = 0;
+        // Порог предыдущей ступени узнаём из самой шкалы: next — абсолютный.
+        // Если полоса всегда 0..next, на первом уровне она честно растёт.
+        if (level > 0) {
+            xpPrev = 0; // предыдущий порог не отдан наружу — растём от нуля
+        }
+        float xpFrac = xpNext > xpPrev
+                ? Math.max(0f, Math.min(1f, (float) (xp - xpPrev) / (float) (xpNext - xpPrev)))
+                : 0f;
+        float xpH = 12f;
+        canvas.drawRoundRect(x0 - 4, y1 - 4, x0 + barW + 4, y1 + xpH + 4, 6f, 6f, barBg);
+        if (xpFrac > 0f) {
+            canvas.drawRoundRect(x0, y1, x0 + barW * xpFrac, y1 + xpH, 4f, 4f, barXp);
+        }
+
+        // ── уровень и время справа ──
+        String lvl = "ур. " + level;
+        float lvW = hudPaint.measureText(lvl);
+        canvas.drawText(lvl, w - lvW - 24f, y0 + barH - 4, hudPaint);
+
+        // Частота тиков — из часов движка (Native.clock), а не константа:
+        // контент может задать свою tick_hz, и время на экране тогда врёт.
+        int hz = 60;
+        int[] clock = new int[3];
+        if (Native.clock(clock) == 0 && clock[2] > 0) {
+            hz = clock[2];
+        }
+        int secs = tick / Math.max(1, hz);
+        String time = String.format(java.util.Locale.US, "%d:%02d", secs / 60, secs % 60);
+        float tW = hudPaint.measureText(time);
+        canvas.drawText(time, w - tW - 24f, y1 + xpH, hudPaint);
+    }
+
     private volatile String statusText = "";
     private volatile long statusUntil;
 

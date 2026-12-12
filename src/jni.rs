@@ -197,6 +197,15 @@ pub extern "system" fn Java_com_wolf_survivor_Native_state(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_hud(
+    env: *mut JNIEnv,
+    _class: jclass,
+    out: jintArray,
+) -> jint {
+    unsafe { write_ints(env, out, 7, |p| ffi::survivor_hud(p, 7)) }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_wolf_survivor_Native_flags(
     env: *mut JNIEnv,
     _class: jclass,

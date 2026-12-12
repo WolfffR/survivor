@@ -116,6 +116,7 @@ public class MainActivity extends Activity {
                 return false;
             }
             GameView view = new GameView(this);
+            view.setContentDir(contentDir.getAbsolutePath());
             setContentView(view);
             return true;
         } catch (Throwable e) {

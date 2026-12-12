@@ -312,6 +312,10 @@ pub struct Battle {
     hero_speed: i32,
     /// Дополнительные снаряды за выстрел — цель улучшения «снаряды».
     extra_shots: i32,
+    /// Потолок здоровья героя. Растёт вместе с `add_hp`: иначе полоса
+    /// здоровья не имеет знаменателя, а «здоровье +20» не отличить от
+    /// лечения — игрок не видит, вырос ли запас.
+    hero_hp_max: i32,
     /// Скорость снаряда за тик. Берётся из спелла при выстреле; поле нужно,
     /// чтобы система полёта не ходила в контент за каждым снарядом.
     projectile_speed: i32,
@@ -425,6 +429,7 @@ impl Battle {
             hero,
             hero_speed,
             extra_shots: 0,
+            hero_hp_max: hero_hp,
             projectile_speed: 6,
             interval_bonus: 0,
             hero_dir: (0, 0),
@@ -870,6 +875,14 @@ impl Battle {
     }
 
     /// Накопленный опыт забега.
+    /// Всё, что нужно экрану: hp, потолок hp, опыт, порог следующей
+    /// ступени, номер ступени. Порог — `levels[level].at`, а не «сколько до
+    /// следующей»: полоса рисуется от накопленного к абсолютному порогу.
+    pub fn hud(&self) -> (i32, i32, i64, i64, u32) {
+        let xp_next = self.levels.get(self.level).map(|l| l.at).unwrap_or(self.xp);
+        (self.hero_hp(), self.hero_hp_max, self.xp, xp_next, self.level as u32)
+    }
+
     pub fn xp(&self) -> i64 {
         self.xp
     }
@@ -1887,6 +1900,13 @@ fn apply_add_damage(battle: &mut Battle, target: Entity, ef: &EffectSpec, _spell
 /// «здоровье +20» не лечит, а только поднимает потолок — игрок не видит
 /// эффекта и считает выбор бесполезным.
 fn apply_add_hp(battle: &mut Battle, _target: Entity, ef: &EffectSpec, _spell: &str) {
+    if ef.amount <= 0 {
+        return;
+    }
+    // И лечит, и поднимает потолок: в жанре «+20 здоровья» значит больше
+    // ЗАПАСА, а не залитую дырку. Иначе улучшение здоровья бесполезно на
+    // полном hp — а игрок именно на полном его и берёт.
+    battle.hero_hp_max += ef.amount;
     if let Ok(mut hp) = battle.world.get::<&mut Hp>(battle.hero) {
         hp.cur += ef.amount;
     }

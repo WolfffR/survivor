@@ -316,6 +316,38 @@ pub extern "C" fn survivor_choose(key: *const std::os::raw::c_char) -> i32 {
 /// [tick, hero_hp, hero_x, hero_y, alive, pending, choice_serial].
 /// 0 при успехе, 9 если бой не открыт.
 #[no_mangle]
+/// Полное состояние для экрана: hp, максимум hp, опыт, порог следующей
+/// ступени, уровень, тик.
+///
+/// Зачем отдельно от `state`: там 7 чисел и нет максимума hp и порога опыта,
+/// а без них полосы не нарисовать — нечего брать в знаменатель. Формат:
+/// `[hp, hp_max, xp, xp_next, level, tick, enemies]`.
+#[no_mangle]
+pub extern "C" fn survivor_hud(out: *mut i32, cap: u32) -> i32 {
+    if out.is_null() || cap < 7 {
+        return 2;
+    }
+    let g = match BATTLE.lock() {
+        Ok(g) => g,
+        Err(_) => return 8,
+    };
+    let b = match g.as_ref() {
+        Some(b) => b,
+        None => return 9,
+    };
+    let (hp, hp_max, xp, xp_next, level) = b.hud();
+    unsafe {
+        *out = hp;
+        *out.add(1) = hp_max;
+        *out.add(2) = xp as i32;
+        *out.add(3) = xp_next as i32;
+        *out.add(4) = level as i32;
+        *out.add(5) = b.tick() as i32;
+        *out.add(6) = b.living_count() as i32;
+    }
+    0
+}
+
 pub extern "C" fn survivor_state(out: *mut i32, cap: u32) -> i32 {
     if out.is_null() || cap < 7 {
         return 2;
