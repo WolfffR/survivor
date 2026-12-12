@@ -123,6 +123,16 @@ public final class Native {
     public static native long framePtr(int[] outLen);
 
     /**
+     * Кадр из памяти библиотеки в int[] как ARGB_8888 для Bitmap.
+     *
+     * @param ptr   адрес из framePtr()
+     * @param out   массив длиной не меньше count
+     * @param count число пикселей (ширина * высота)
+     * @return 0 ок; 2 массив мал или адрес нулевой
+     */
+    public static native int rgbToArgb(long ptr, int[] out, int count);
+
+    /**
      * То же, но с копией кадра в память вызывающего. Нужно, если буфер
      * библиотеки нельзя отдать на экран напрямую.
      *
@@ -209,6 +219,12 @@ public final class Native {
      */
     public static native int currentClass(byte[] buf);
 
+    /**
+     * Причина последнего отказа запуска: почему контент неиграбелен.
+     * Пустая строка — причины нет.
+     */
+    public static native int reason(byte[] buf);
+
     /** Человекочитаемый смысл кода возврата из нативной части. */
     public static String describe(int code) {
         switch (code) {
@@ -225,6 +241,7 @@ public final class Native {
             case 11: return "choice not open or key not offered";
             case 12: return "buffer too small";
             case 13: return "battle not open";
+            case 20: return "content is not playable (see reason)";
             case 14: return "input blocked";
             case 15: return "stride narrower than width";
             case 16: return "save file unreadable or unwritable";

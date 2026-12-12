@@ -91,6 +91,10 @@ pub fn ffi_frame_ptr() -> (usize, u32) {
     (p as usize, len)
 }
 
+pub fn ffi_reason(buf: &mut [u8]) -> u32 {
+    ffi::survivor_reason(buf.as_mut_ptr() as *mut std::os::raw::c_char, buf.len() as u32)
+}
+
 pub fn ffi_bonus() -> i32 {
     ffi::survivor_bonus()
 }

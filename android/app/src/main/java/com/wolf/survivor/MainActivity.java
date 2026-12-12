@@ -72,6 +72,10 @@ public class MainActivity extends Activity {
                 new CrashHandler(this, crashFile(this)));
 
         try {
+            // Сначала игра. Если что-то не так — отчёт вместо неё.
+            if (startGame()) {
+                return;
+            }
             show(render());
         } catch (Throwable e) {
             String text = header(this) + "ПАДЕНИЕ на старте:\n" + stack(e) + "\n";
@@ -82,6 +86,30 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {
                 // Экран не создаётся — остаётся только файл.
             }
+        }
+    }
+
+    /**
+     * Открыть бой и поставить игровой экран.
+     *
+     * Возвращает false, если игру запустить нельзя: тогда вызывающий покажет
+     * отчёт с причиной. Молчаливого чёрного экрана больше быть не должно.
+     */
+    private boolean startGame() {
+        try {
+            if (Native.version() <= 0) {
+                return false;
+            }
+            File contentDir = unpackContent();
+            if (Native.open(contentDir.getAbsolutePath()) != 0) {
+                return false;
+            }
+            GameView view = new GameView(this);
+            setContentView(view);
+            return true;
+        } catch (Throwable e) {
+            Log.e(TAG, "game start failed", e);
+            return false;
         }
     }
 
@@ -148,6 +176,8 @@ public class MainActivity extends Activity {
         try {
             Native.setPaused(true);
             Native.focus(false);
+            GameView gv = currentGameView();
+            if (gv != null) gv.setPaused(true);
         } catch (Throwable ignored) {
         }
     }
@@ -158,8 +188,22 @@ public class MainActivity extends Activity {
         try {
             Native.focus(true);
             Native.setPaused(false);
+            GameView gv = currentGameView();
+            if (gv != null) gv.setPaused(false);
         } catch (Throwable ignored) {
         }
+    }
+
+    /** Текущий игровой вид, если он на экране. */
+    private GameView currentGameView() {
+        android.view.View v = findViewById(android.R.id.content);
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            if (g.getChildCount() > 0 && g.getChildAt(0) instanceof GameView) {
+                return (GameView) g.getChildAt(0);
+            }
+        }
+        return null;
     }
 
     /** Скопировать assets/content/* во внутренний каталог приложения. */

@@ -108,7 +108,9 @@ fn direction_outside_unit_range_is_refused() {
 #[test]
 fn choice_options_appear_only_when_the_wave_is_cleared() {
     let dir = scratch("choice");
-    write_arena(&dir, 0); // герой стоит, урон идёт заклинанием из контента? нет — бьём сами
+    // Скорость 1: контент обязан быть играбельным (0 теперь отвергается),
+    // но на проверку выбора улучшения это не влияет.
+    write_arena(&dir, 1);
     survivor::ffi_reset();
     let d = CString::new(dir.to_str().unwrap()).unwrap();
     assert_eq!(survivor::ffi_open(&d), 0);
@@ -132,7 +134,7 @@ fn choice_options_appear_only_when_the_wave_is_cleared() {
 #[test]
 fn choosing_through_the_abi_raises_damage_bonus() {
     let dir = scratch("pick");
-    write_arena(&dir, 0);
+    write_arena(&dir, 1);
     survivor::ffi_reset();
     let d = CString::new(dir.to_str().unwrap()).unwrap();
     assert_eq!(survivor::ffi_open(&d), 0);
@@ -150,7 +152,7 @@ fn choosing_through_the_abi_raises_damage_bonus() {
 #[test]
 fn choosing_an_unknown_key_is_refused_without_side_effects() {
     let dir = scratch("bad-pick");
-    write_arena(&dir, 0);
+    write_arena(&dir, 1);
     survivor::ffi_reset();
     let d = CString::new(dir.to_str().unwrap()).unwrap();
     assert_eq!(survivor::ffi_open(&d), 0);
@@ -245,7 +247,7 @@ fn progress_comes_through_the_abi_and_lies_inside_the_battle() {
     let dir = scratch("progress");
     fs::write(
         dir.join("c.json"),
-        r#"{"mod":"core","seed":3,"hero":{"hp":100,"speed":0},
+        r#"{"mod":"core","seed":3,"hero":{"hp":100,"speed":1},
             "limits":{"pickup_radius":200000,"spawn_inner":30000,"spawn_outer":40000},
             "levels":[{"at":1,"effects":[{"kind":"add_damage","amount":5}]},
                       {"at":3,"effects":[{"kind":"add_damage","amount":7}]}],

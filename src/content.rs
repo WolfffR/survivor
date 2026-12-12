@@ -226,6 +226,31 @@ pub struct LevelDef {
     pub effects: Vec<EffectSpec>,
 }
 
+impl Content {
+    /// Годится ли контент в игру, а не только для проверок.
+    ///
+    /// Загрузка как данных проходит и без героя (так работают тесты
+    /// симуляции), но запускать игру с нулевой скоростью нельзя: стик
+    /// ничего не делает, мир стоит, и по экрану это неотличимо от зависания.
+    /// Проверка стоит на старте игры, а не в парсере.
+    pub fn playability(&self) -> Result<(), String> {
+        if self.hero_speed <= 0 {
+            return Err(format!(
+                "hero.speed = {}: с нулевой скоростью герой не двигается. \
+                 Добавь в базовый мод \"hero\":{{\"hp\":100,\"speed\":4000}}",
+                self.hero_speed
+            ));
+        }
+        if self.hero_hp <= 0 {
+            return Err(format!("hero.hp = {}: герой мёртв на старте", self.hero_hp));
+        }
+        if self.waves.is_empty() {
+            return Err("нет ни одной волны: играть нечего".to_string());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Content {
     pub spells: Vec<Spell>,
@@ -825,6 +850,7 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
     // загрузки, и второй выбор обязан считаться от базы, а не от первого.
     let hero_hp = hero.as_ref().map(|(hp, _, _)| *hp).unwrap_or(DEFAULT_HERO_HP);
     let hero_speed = hero.as_ref().map(|(_, speed, _)| *speed).unwrap_or(0);
+
 
     Ok(Content {
         spells,

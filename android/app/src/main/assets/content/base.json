@@ -1,23 +1,68 @@
 {
   "mod": "base",
   "effects": [
-    { "id": "slow", "kind": "slow", "factor": 0.5, "ticks": 60 }
+    {
+      "id": "slow",
+      "kind": "slow",
+      "factor": 0.5,
+      "ticks": 60
+    }
   ],
   "spells": [
     {
       "id": "bolt",
-      "trigger": { "kind": "interval", "every": 30 },
-      "effects": [{ "kind": "damage", "amount": 30 }]
+      "trigger": {
+        "kind": "interval",
+        "every": 30
+      },
+      "effects": [
+        {
+          "kind": "damage",
+          "amount": 30
+        }
+      ]
     }
   ],
   "enemies": [
-    { "id": "slime", "hp": 30, "speed": 1000 }
+    {
+      "id": "slime",
+      "hp": 30,
+      "speed": 1000
+    }
   ],
   "waves": [
-    { "id": "w1", "spawns": [{ "enemy": "base:slime", "count": 1 }] },
-    { "id": "w2", "spawns": [{ "enemy": "base:slime", "count": 1 }] }
+    {
+      "id": "w1",
+      "spawns": [
+        {
+          "enemy": "base:slime",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "w2",
+      "spawns": [
+        {
+          "enemy": "base:slime",
+          "count": 1
+        }
+      ]
+    }
   ],
   "upgrades": [
-    { "id": "sharp", "effects": [{ "kind": "add_damage", "amount": 5 }] }
-  ]
+    {
+      "id": "sharp",
+      "effects": [
+        {
+          "kind": "add_damage",
+          "amount": 5
+        }
+      ]
+    }
+  ],
+  "hero": {
+    "hp": 100,
+    "speed": 4000
+  }
 }

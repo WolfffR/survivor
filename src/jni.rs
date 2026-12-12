@@ -241,6 +241,80 @@ pub extern "system" fn Java_com_wolf_survivor_Native_choiceOptions(
 }
 
 /// `long` в Java — знаковый i64; указатель укладывается в него как есть.
+/// Причина последнего отказа запуска в byte[] (UTF-8). Возвращает длину.
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_reason(
+    env: *mut JNIEnv,
+    _class: jclass,
+    buf: jbyteArray,
+) -> jint {
+    unsafe {
+        if env.is_null() || buf.is_null() {
+            return 0;
+        }
+        let cap = ((**env).v1_1.GetArrayLength)(env, buf);
+        if cap <= 0 {
+            return 0;
+        }
+        let mut text = vec![0u8; cap as usize];
+        let n = ffi::survivor_reason(
+            text.as_mut_ptr() as *mut c_char,
+            cap as u32,
+        ) as usize;
+        if n == 0 {
+            return 0;
+        }
+        ((**env).v1_1.SetByteArrayRegion)(
+            env,
+            buf,
+            0,
+            n as i32,
+            text.as_ptr() as *const i8,
+        );
+        n as jint
+    }
+}
+
+/// Скопировать кадр из памяти библиотеки в int[] Java как ARGB_8888.
+///
+/// Зачем нужно: кадр лежит в Rust как RGB8 (3 байта на пиксель), Bitmap
+/// требует int на пиксель. Прочитать память по адресу из Java нельзя, поэтому
+/// перевод делается здесь — заодно без промежуточного byte[].
+///
+/// Возврат: 0 ок; 2 массив мал или нулевой указатель.
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_rgbToArgb(
+    env: *mut JNIEnv,
+    _class: jclass,
+    ptr: jlong,
+    out: jintArray,
+    count: jint,
+) -> jint {
+    unsafe {
+        if env.is_null() || out.is_null() || ptr == 0 || count <= 0 {
+            return 2;
+        }
+        if ((**env).v1_1.GetArrayLength)(env, out) < count {
+            return 2;
+        }
+        let mut is_copy: jboolean = JNI_FALSE;
+        let dst = ((**env).v1_1.GetIntArrayElements)(env, out, &mut is_copy);
+        if dst.is_null() {
+            return 2;
+        }
+        let src = ptr as *const u8;
+        for i in 0..count as isize {
+            let r = *src.offset(i * 3) as u32;
+            let g = *src.offset(i * 3 + 1) as u32;
+            let b = *src.offset(i * 3 + 2) as u32;
+            // ARGB_8888: альфа сверху, иначе прозрачный
+            *dst.offset(i) = (0xFF00_0000u32 | (r << 16) | (g << 8) | b) as i32;
+        }
+        ((**env).v1_1.ReleaseIntArrayElements)(env, out, dst, 0);
+        0
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_wolf_survivor_Native_framePtr(
     env: *mut JNIEnv,

@@ -15,6 +15,8 @@ use crate::{load_dir, Battle};
 
 static BATTLE: Mutex<Option<Battle>> = Mutex::new(None);
 static FRAME: Mutex<Option<Frame>> = Mutex::new(None);
+/// Причина последнего отказа запуска (контент неиграбелен).
+static LAST_REASON: Mutex<Option<String>> = Mutex::new(None);
 /// Игровое время кадра. Живёт рядом с боем: частота тиков приходит из контента
 /// (`limits.tick_hz`), а перевод «миллисекунды → тик» обязан быть один на всё
 /// приложение, иначе физика зависит от FPS.
@@ -45,6 +47,15 @@ pub extern "C" fn survivor_open(content_dir: *const std::os::raw::c_char) -> i32
         Ok(c) => c,
         Err(_) => return 4,
     };
+    // Контент бывает валиден как данные (тесты симуляции грузят его без
+    // героя), но неиграбелен: с нулевой скоростью герой стоит, и по экрану
+    // это неотличимо от зависания. Отдельный код 15 и причина для приложения.
+    if let Err(why) = content.playability() {
+        if let Ok(mut r) = LAST_REASON.lock() {
+            *r = Some(why);
+        }
+        return 20;
+    }
     let battle = match Battle::new(content) {
         Ok(b) => b,
         Err(_) => return 5,
@@ -524,6 +535,27 @@ pub extern "C" fn survivor_frame_ptr(out_len: *mut u32) -> *const u8 {
         }
         None => std::ptr::null(),
     }
+}
+
+/// Причина последнего отказа запуска (обычно: почему контент неиграбелен).
+/// Возвращает длину строки без нуля; 0 — причины нет.
+#[no_mangle]
+pub extern "C" fn survivor_reason(buf: *mut std::os::raw::c_char, cap: u32) -> u32 {
+    if buf.is_null() || cap == 0 {
+        return 0;
+    }
+    let text = LAST_REASON
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_default();
+    let bytes = text.as_bytes();
+    let n = bytes.len().min(cap as usize - 1);
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, n);
+        *buf.add(n) = 0;
+    }
+    n as u32
 }
 
 /// Сколько живых врагов в бою из каталога. -1 при ошибке загрузки.
