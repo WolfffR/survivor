@@ -202,10 +202,17 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Проверить обновление: зовётся кнопкой в углу и при старте. */
+    /** Обновиться: одно нажатие, без диалогов. */
     void checkForUpdate(boolean manual) {
         if (updater != null) {
-            updater.checkInBackground(manual);
+            updater.checkAndInstall();
+        }
+    }
+
+    /** Куда Updater пишет статус — на экран игры. */
+    void bindUpdateStatus(GameView view) {
+        if (updater != null) {
+            updater.setStatusSink(new ViewStatus(view));
         }
     }
 

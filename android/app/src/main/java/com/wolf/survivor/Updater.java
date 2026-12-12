@@ -1,9 +1,6 @@
 package com.wolf.survivor;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.content.Context;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
@@ -21,20 +18,15 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 
 /**
- * Обновление из GitHub Releases.
+ * Обновление из GitHub Releases — БЕЗ диалогов.
  *
- * Что делает: спрашивает последний релиз, сравнивает versionCode, качает APK
- * и отдаёт его системному установщику.
+ * Прошлая версия падала при нажатии кнопки: AlertDialog строился, когда
+ * активность уже не была главной, и ронял приложение. Здесь диалогов нет:
+ * весь ход и результат идут строкой на экране игры и в лог. Единственное
+ * системное окно — установщик, его показывает сама ОС.
  *
- * Чего НЕ делает и не может: не ставит APK молча. Android требует, чтобы
- * пользователь подтвердил установку в системном диалоге — это не наша
- * прихоть, это защита ОС (установка без согласия возможна только с root).
- * Поэтому путь такой: одно нажатие в игре -> диалог «Обновить?» -> системный
- * «Установить» -> «Открыть». Три нажатия вместо «скачай файл, найди в
- * загрузках, открой».
- *
- * Почему класс отдельный и без анонимных классов: d8 в этой сборке падает
- * на анонимных внутренних классах, лямбды не компилируются без desugaring.
+ * Чего НЕ делает и не может: не ставит APK молча. Android требует
+ * подтверждения установки — защита ОС, без root не обойти.
  */
 final class Updater {
 
@@ -44,89 +36,85 @@ final class Updater {
 
     private final Activity activity;
     final Handler main = new Handler(Looper.getMainLooper());
-    final Activity activityRef;
-
+    private volatile File pendingApk;
+    private volatile boolean busy;
 
     Updater(Activity activity) {
         this.activity = activity;
-        this.activityRef = activity;
     }
 
-    /** Проверить обновление в фоне и, если есть, предложить. */
-    void checkInBackground(final boolean manual) {
-        Thread t = new Thread(new CheckTask(this, manual), "survivor-update-check");
-        t.setDaemon(true);
-        t.start();
+    /** Так экран игры узнаёт, что показать. */
+    interface Status {
+        void onStatus(String text);
     }
 
-    /** Предложить установку. */
-    void offer(Release r, int current) {
-        AlertDialog.Builder b = new AlertDialog.Builder(activity);
-        b.setTitle("Есть обновление");
-        b.setMessage("Установлено: " + current + "\nНовое: " + r.versionCode
-                + "\n\nAPK скачается и откроется системный установщик.");
-        b.setPositiveButton("Обновить", new StartDownload(this, r));
-        b.setNegativeButton("Позже", (DialogInterface.OnClickListener) null);
-        b.show();
+    private volatile Status status;
+
+    void setStatusSink(Status s) {
+        this.status = s;
     }
 
-    /** Скачать APK и отдать установщику. */
-    void downloadAndInstall(final Release r) {
-        toast("Скачиваю " + r.versionCode + "…");
-        Thread t = new Thread(new DownloadTask(this, r), "survivor-update-download");
-        t.setDaemon(true);
-        t.start();
+    void say(String text) {
+        Log.i(TAG, "update: " + text);
+        Status s = status;
+        if (s != null) s.onStatus(text);
     }
 
-    /** Открыть системный установщик для скачанного файла. */
-    void install(File apk) {
-        if (apk == null || !apk.exists() || apk.length() == 0) {
-            toast("Скачать не удалось");
+    void setBusyDone() {
+        busy = false;
+    }
+
+    /** Одно нажатие: проверить, скачать, открыть установщик. */
+    void checkAndInstall() {
+        if (busy) {
+            say("уже обновляюсь…");
             return;
         }
-        // Android 8+: нужно разрешение «установка из неизвестных источников»
-        // именно для нашего приложения. Без него установщик не откроется.
+        busy = true;
+        Thread t = new Thread(new CheckTask(this), "survivor-update");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Вызывается из onResume: пользователь мог вернуться из настроек. */
+    void retryPendingInstall() {
+        File apk = pendingApk;
+        if (apk == null) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 && !activity.getPackageManager().canRequestPackageInstalls()) {
-            askInstallPermission();
-            pendingApk = apk;
             return;
         }
+        pendingApk = null;
         launchInstaller(apk);
     }
 
-    private File pendingApk;
-
-    private void askInstallPermission() {
-        AlertDialog.Builder b = new AlertDialog.Builder(activity);
-        b.setTitle("Разрешить установку");
-        b.setMessage("Android требует разрешить этому приложению ставить обновления. "
-                + "Откроются настройки: включи «Разрешить из этого источника» и вернись.");
-        b.setPositiveButton("Открыть настройки", new OpenSettingsTask(this));
-        b.setNegativeButton("Отмена", (DialogInterface.OnClickListener) null);
-        b.show();
+    /** Открыть системный установщик. Всегда с главного потока. */
+    void installOnMain(File apk) {
+        if (apk == null || !apk.exists() || apk.length() < 100_000) {
+            say("скачать не удалось");
+            busy = false;
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !activity.getPackageManager().canRequestPackageInstalls()) {
+            pendingApk = apk;
+            say("нужно разрешение — открою настройки");
+            openInstallSettings();
+            return;
+        }
+        // startActivity из фонового потока не работает — на главный.
+        main.post(new InstallTask(this, apk));
     }
 
     void openInstallSettings() {
         try {
             Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:" + activity.getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             activity.startActivity(i);
         } catch (Throwable e) {
-            toast("Открой настройки вручную: Безопасность → Установка неизвестных приложений");
+            say("открой: Настройки → Установка неизвестных приложений");
         }
-    }
-
-    /** Вызывается из onResume: пользователь мог вернуться из настроек. */
-    void retryPendingInstall() {
-        if (pendingApk == null) return;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                && !activity.getPackageManager().canRequestPackageInstalls()) {
-            return; // ещё не разрешил
-        }
-        File apk = pendingApk;
-        pendingApk = null;
-        launchInstaller(apk);
     }
 
     private void launchInstaller(File apk) {
@@ -140,10 +128,12 @@ final class Updater {
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             activity.startActivity(i);
+            say("открыл установщик");
         } catch (Throwable e) {
             Log.e(TAG, "installer failed", e);
-            toast("Не смог открыть установщик");
+            say("установщик не открылся: " + e.getClass().getSimpleName());
         }
+        busy = false;
     }
 
     // --- сеть ---
@@ -155,30 +145,31 @@ final class Updater {
         c.setRequestProperty("Accept", "application/vnd.github+json");
         c.setRequestProperty("User-Agent", "survivor-android");
         try {
-            if (c.getResponseCode() != 200) return null;
+            int rc = c.getResponseCode();
+            if (rc != 200) throw new Exception("github http " + rc);
             String body = readAll(c.getInputStream());
             JSONObject o = new JSONObject(body);
-            int code = parseVersion(String.valueOf(o.optString("tag_name", "")));
+            int ver = parseVersion(o.optString("tag_name", ""));
             String url = null;
             org.json.JSONArray assets = o.optJSONArray("assets");
             if (assets != null) {
                 for (int i = 0; i < assets.length(); i++) {
                     JSONObject a = assets.getJSONObject(i);
-                    String name = a.optString("name", "");
-                    if (name.equals("survivor.apk")) {
+                    if ("survivor.apk".equals(a.optString("name", ""))) {
                         url = a.optString("browser_download_url", null);
                         break;
                     }
                 }
             }
-            if (url == null || code <= 0) return null;
-            return new Release(code, url);
+            if (url == null) throw new Exception("в релизе нет survivor.apk");
+            if (ver <= 0) throw new Exception("непонятный тег релиза");
+            return new Release(ver, url);
         } finally {
             c.disconnect();
         }
     }
 
-    /** "v0.63" -> 63. Не смог — 0. */
+    /** "v0.64" -> 64. Не смог — 0. */
     static int parseVersion(String tag) {
         try {
             int dot = tag.lastIndexOf('.');
@@ -194,22 +185,26 @@ final class Updater {
         c.setConnectTimeout(10000);
         c.setReadTimeout(30000);
         c.setInstanceFollowRedirects(true);
+        c.setRequestProperty("User-Agent", "survivor-android");
         try {
-            if (c.getResponseCode() != 200) throw new Exception("http " + c.getResponseCode());
+            int rc = c.getResponseCode();
+            if (rc != 200) throw new Exception("download http " + rc);
             File out = new File(activity.getCacheDir(), "update.apk");
             InputStream in = c.getInputStream();
             FileOutputStream os = new FileOutputStream(out);
             try {
                 byte[] buf = new byte[16384];
                 int n;
+                long total = 0;
                 while ((n = in.read(buf)) > 0) {
                     os.write(buf, 0, n);
+                    total += n;
                 }
+                if (total < 100_000) throw new Exception("файл слишком мал: " + total);
             } finally {
                 try { in.close(); } catch (Throwable ignored) {}
                 try { os.close(); } catch (Throwable ignored) {}
             }
-            if (out.length() < 100_000) throw new Exception("файл подозрительно мал");
             return out;
         } finally {
             c.disconnect();
@@ -226,10 +221,6 @@ final class Updater {
             try { in.close(); } catch (Throwable ignored) {}
         }
         return new String(b.toByteArray(), "UTF-8");
-    }
-
-    void toast(final String text) {
-        main.post(new ToastTask(activity, text));
     }
 
     /** Что нашли на GitHub. */

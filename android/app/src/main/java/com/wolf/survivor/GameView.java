@@ -51,19 +51,26 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     private static final int UPDATE_BTN = 140;
     private boolean updateTapped;
 
+    /** Строка версии и статуса обновления в левом верхнем углу. */
+    private volatile String versionText = "v" + Native.version();
+
     public GameView(Context context) {
         super(context);
         holder = getHolder();
         holder.addCallback(this);
         setFocusable(true);
         textPaint.setColor(0xFFE0E0E0);
-        textPaint.setTextSize(30f);
+        textPaint.setTextSize(26f);
         textPaint.setAntiAlias(true);
+        versionText = "v" + Native.version();
         buttonPaint.setAntiAlias(true);
     }
 
     @Override
     public void surfaceCreated(SurfaceHolder h) {
+        if (getContext() instanceof MainActivity) {
+            ((MainActivity) getContext()).bindUpdateStatus(this);
+        }
         running = true;
         thread = new Thread(this, "survivor-loop");
         thread.setPriority(Thread.NORM_PRIORITY + 1);
@@ -221,6 +228,13 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         canvas.drawRect(left + size / 2 - 3, size / 2 - size * 0.22f,
                 left + size / 2 + 3, size / 2 + size * 0.10f, buttonPaint);
         canvas.drawText("↓", left + size / 2 - 8, size / 2 + size * 0.16f, textPaint);
+        // Версия прямо в игре: подпись под иконкой не видна, когда игра открыта.
+        canvas.drawText(versionText, 16, 34, textPaint);
+    }
+
+    /** Показать статус обновления на экране, без диалогов и тостов. */
+    void setVersionText(String t) {
+        versionText = t;
     }
 
     /** Тап по углу: проверить обновление. */

@@ -31,12 +31,23 @@ sed -e "s/android:versionCode=\"[0-9]*\"/android:versionCode=\"$BUILD_NUM\"/" \
 grep -q "versionCode=\"$BUILD_NUM\"" "$MANIFEST" || { echo "версия не проставилась" >&2; exit 11; }
 echo "версия: $BUILD_NUM (0.$BUILD_NUM)"
 
+# Версия в НАЗВАНИИ приложения: подпись под иконкой = "Survivor 0.N".
+# Копия res во временный каталог, чтобы не менять исходник в репозитории.
+RES_SRC="$AND/app/src/main/res"
+RES="$BUILD/res"
+rm -rf "$RES"
+cp -r "$RES_SRC" "$RES"
+sed -i "s|<string name=\"app_name\">[^<]*</string>|<string name=\"app_name\">Survivor 0.$BUILD_NUM</string>|" \
+    "$RES/values/strings.xml"
+grep -q "Survivor 0.$BUILD_NUM" "$RES/values/strings.xml" \
+  || { echo "версия не попала в название" >&2; exit 13; }
+
 # 1. Ресурсы: манифест + res -> бинарный APK-контейнер
 mkdir -p "$AND/app/src/main/res"
 
 FLATS=""
-if [ -n "$(find "$AND/app/src/main/res" -name '*.xml' -print -quit 2>/dev/null)" ]; then
-  "$BT/aapt2" compile --dir "$AND/app/src/main/res" -o "$BUILD/compiled"
+if [ -n "$(find "$RES" -name '*.xml' -print -quit 2>/dev/null)" ]; then
+  "$BT/aapt2" compile --dir "$RES" -o "$BUILD/compiled"
   FLATS=$(find "$BUILD/compiled" -name '*.flat' -printf '%p ')
   [ -n "$FLATS" ] || { echo "aapt2 compile не дал .flat" >&2; exit 3; }
 fi
