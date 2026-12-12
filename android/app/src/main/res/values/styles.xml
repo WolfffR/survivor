@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      Тема обязательна: активность без android:theme на части сборок падает
+      с "You need to use a Theme.AppCompat theme". Берём системную тему
+      Material NoActionBar, чтобы не тащить AppCompat (тянет ресурсы и вес).
+    -->
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#000000</item>
+    </style>
+</resources>

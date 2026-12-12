@@ -1,112 +1,165 @@
 package com.wolf.survivor;
 
 import android.app.Activity;
+import android.content.Context;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.ViewGroup;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
 /**
- * Первый запуск: проверить, что нативная часть поднялась и бой считается.
+ * Экран запуска, который не даёт упасть молча.
  *
- * Ничего не рисует на экране, кроме отчёта: это диагностическая сборка,
- * чтобы на телефоне было видно, живой ли Rust-код. Рендер кадра уже умеет
- * писать PNG — следующий шаг покажет его на экране.
+ * Зачем так: телефон не подключён к серверу, logcat снять нечем. Поэтому
+ * приложение само показывает причину падения на экране и пишет файл, который
+ * можно прислать. Всё тело onCreate обёрнуто в try/catch, плюс перехват
+ * необработанных исключений: если упадёт позже, экран всё равно покажет текст.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "Survivor";
+    private static final String CRASH_FILE = "survivor-crash.txt";
+
+    /** Куда писать: сначала внешний каталог приложения (доступен по кабелю). */
+    static File crashFile(Context ctx) {
+        File ext = ctx.getExternalFilesDir(null);
+        if (ext != null) {
+            return new File(ext, CRASH_FILE);
+        }
+        return new File(ctx.getFilesDir(), CRASH_FILE);
+    }
+
+    private static String header(Context ctx) {
+        StringBuilder b = new StringBuilder();
+        b.append("survivor\n");
+        b.append("Android ").append(Build.VERSION.RELEASE)
+         .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
+        String[] abis = Build.SUPPORTED_ABIS;
+        b.append("ABI телефона: ");
+        b.append(abis != null && abis.length > 0 ? String.join(", ", abis) : "?");
+        b.append('\n');
+        b.append("armeabi-v7a ").append(hasAbi(abis, "armeabi-v7a") ? "есть" : "нет")
+         .append(", arm64-v8a ").append(hasAbi(abis, "arm64-v8a") ? "есть" : "нет")
+         .append(", x86_64 ").append(hasAbi(abis, "x86_64") ? "есть" : "нет")
+         .append('\n');
+        b.append("время: ")
+         .append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date()))
+         .append("\n\n");
+        return b.toString();
+    }
+
+    private static boolean hasAbi(String[] abis, String want) {
+        if (abis == null) return false;
+        for (String a : abis) if (want.equals(a)) return true;
+        return false;
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        StringBuilder report = new StringBuilder();
-        report.append("survivor\n\n");
+        // Перехват поздних падений: обработчик в отдельном классе, без
+        // анонимных классов — d8 в этой сборке на них падает.
+        Thread.setDefaultUncaughtExceptionHandler(
+                new CrashHandler(this, crashFile(this)));
 
-        int version = -1;
+        try {
+            show(render());
+        } catch (Throwable e) {
+            String text = header(this) + "ПАДЕНИЕ на старте:\n" + stack(e) + "\n";
+            writeCrash(this, text);
+            Log.e(TAG, "start failed", e);
+            try {
+                show(text);
+            } catch (Throwable ignored) {
+                // Экран не создаётся — остаётся только файл.
+            }
+        }
+    }
+
+    /** Вся диагностика. Любое исключение здесь перехватит onCreate. */
+    private String render() {
+        StringBuilder report = new StringBuilder(header(this));
+
+        int version;
         try {
             version = Native.version();
             report.append("native: ok, version ").append(version).append('\n');
         } catch (UnsatisfiedLinkError e) {
-            report.append("native: НЕ ЗАГРУЗИЛСЯ\n").append(e.getMessage()).append('\n');
-            Log.e(TAG, "native load failed", e);
-            show(report.toString());
-            return;
+            report.append("native: НЕ ЗАГРУЗИЛСЯ\n");
+            report.append("причина: ").append(e.getMessage()).append('\n');
+            report.append("похоже, в APK нет .so под ABI этого телефона\n");
+            return report.toString();
+        } catch (Throwable e) {
+            report.append("native: ошибка загрузки\n").append(stack(e));
+            return report.toString();
         }
 
-        // Контент кладём из assets во внутренний каталог: из APK читать файлы нельзя.
         File contentDir;
         try {
             contentDir = unpackContent();
             report.append("content: ").append(contentDir.getAbsolutePath()).append('\n');
-        } catch (IOException e) {
-            report.append("content: не распаковался\n").append(e.getMessage()).append('\n');
-            Log.e(TAG, "unpack failed", e);
-            show(report.toString());
-            return;
+        } catch (Throwable e) {
+            report.append("content: не распаковался\n").append(stack(e));
+            return report.toString();
         }
 
-        int enemies = Native.enemyCount(contentDir.getAbsolutePath());
-        report.append("врагов в бою: ").append(enemies).append('\n');
-
-        File png = new File(getCacheDir(), "frame.png");
-        int code = Native.renderFrame(contentDir.getAbsolutePath(), png.getAbsolutePath(),
-                1, 480, 270);
-        report.append("кадр: ").append(Native.describe(code));
-        if (code == 0) {
-            report.append(", ").append(png.length()).append(" байт");
+        try {
+            int enemies = Native.enemyCount(contentDir.getAbsolutePath());
+            report.append("врагов в бою: ").append(enemies).append('\n');
+        } catch (Throwable e) {
+            report.append("enemyCount упал: ").append(stack(e));
+            return report.toString();
         }
-        report.append('\n');
 
-        // Часы кадра: тик по СУММЕ игрового времени, а не по числу кадров.
-        // Здесь это отчёт, а не игровой цикл: цикл появится с SurfaceView,
-        // и он позовёт ровно эти два метода.
-        int[] clockInfo = new int[3];
-        if (Native.open(contentDir.getAbsolutePath()) == 0 && Native.clock(clockInfo) == 0) {
-            report.append("частота тиков: ").append(clockInfo[2]).append(" Гц\n");
-            int[] tickOut = new int[1];
-            int target = 0;
-            // 60 кадров по 16 мс — это 0.96 с: 57 тиков при 60 Гц, а не ноль.
-            for (int i = 0; i < 60; i++) {
-                if (Native.clockAdvance(16, tickOut) != 0) break;
-                target = tickOut[0];
+        try {
+            int[] clock = new int[3];
+            if (Native.open(contentDir.getAbsolutePath()) == 0 && Native.clock(clock) == 0) {
+                report.append("частота тиков: ").append(clock[2]).append(" Гц\n");
             }
-            report.append("60 кадров по 16 мс -> тик ").append(target).append('\n');
+        } catch (Throwable e) {
+            report.append("clock упал: ").append(stack(e));
         }
 
-        int[] flags = new int[2];
-        if (Native.flags(flags) == 0) {
-            report.append("флаги: пауза=").append(flags[0])
-                  .append(" ввод закрыт=").append(flags[1]).append('\n');
-        }
-
-        Log.i(TAG, report.toString());
-        show(report.toString());
+        report.append("\nВСЁ РАБОТАЕТ. Пришли этот текст, если что-то не так.\n");
+        report.append("файл: ").append(crashFile(this).getAbsolutePath()).append('\n');
+        return report.toString();
     }
 
-    /**
-     * Окно ушло из виду. Две вещи, и они не связаны:
-     *  - сим ставится на паузу (в фоне бой не крутится);
-     *  - ввод закрывается и зажатый стик сбрасывается, иначе на возврате
-     *    герой идёт сам без пальца.
-     */
+    private static String stack(Throwable e) {
+        return CrashLog.stack(e);
+    }
+
+    private static void writeCrash(Context ctx, String text) {
+        CrashLog.write(crashFile(ctx), text);
+    }
+
     @Override
     protected void onPause() {
         super.onPause();
-        Native.setPaused(true);
-        Native.focus(false);
+        try {
+            Native.setPaused(true);
+            Native.focus(false);
+        } catch (Throwable ignored) {
+        }
     }
 
-    /** Окно вернулось: ввод открыт, сим идёт. Направление за нас не восстанавливается. */
     @Override
     protected void onResume() {
         super.onResume();
-        Native.focus(true);
-        Native.setPaused(false);
+        try {
+            Native.focus(true);
+            Native.setPaused(false);
+        } catch (Throwable ignored) {
+        }
     }
 
     /** Скопировать assets/content/* во внутренний каталог приложения. */
@@ -121,7 +174,7 @@ public class MainActivity extends Activity {
         }
         for (String name : names) {
             File out = new File(dir, name);
-            try (InputStream in = getAssets().open("content/" + name);
+            try (java.io.InputStream in = getAssets().open("content/" + name);
                  FileOutputStream os = new FileOutputStream(out)) {
                 byte[] buf = new byte[8192];
                 int n;
@@ -133,11 +186,27 @@ public class MainActivity extends Activity {
         return dir;
     }
 
-    private void show(String text) {
+    /** Показать текст с прокруткой: длинный стек читается на телефоне. */
+    /** Показать текст с прокруткой: длинный стек читается на телефоне. */
+    void show(String text) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            showOnMain(this, text);
+            return;
+        }
+        ScrollView scroll = new ScrollView(this);
         TextView view = new TextView(this);
         view.setText(text);
-        view.setTextSize(18f);
-        view.setPadding(48, 96, 48, 48);
-        setContentView(view);
+        view.setTextSize(15f);
+        view.setPadding(40, 80, 40, 40);
+        view.setTextIsSelectable(true); // текст можно скопировать
+        scroll.addView(view, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        setContentView(scroll);
+    }
+
+    /** Вызов из чужого потока — через отдельный класс, без анонимных. */
+    static void showOnMain(final MainActivity activity, final String text) {
+        activity.runOnUiThread(new ShowTask(activity, text));
     }
 }

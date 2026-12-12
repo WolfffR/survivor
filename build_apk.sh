@@ -83,6 +83,18 @@ mkdir -p "$BUILD/lib/arm64-v8a"
 cp "$SO" "$BUILD/lib/arm64-v8a/libsurvivor.so"
 (cd "$BUILD/lib" && zip -q "$BUILD/apk/unsigned.apk" arm64-v8a/libsurvivor.so)
 
+# x86_64 нужна только для запуска на эмуляторе: телефон её не использует,
+# но без неё проверить приложение на сервере невозможно.
+SO_X86="$PROJ/target/x86_64-linux-android/release/libsurvivor.so"
+if [ -f "$SO_X86" ]; then
+  mkdir -p "$BUILD/lib/x86_64"
+  cp "$SO_X86" "$BUILD/lib/x86_64/libsurvivor.so"
+  (cd "$BUILD/lib" && zip -q "$BUILD/apk/unsigned.apk" x86_64/libsurvivor.so)
+  echo "в APK: arm64-v8a + x86_64 (вторая для эмулятора)"
+else
+  echo "в APK только arm64-v8a (x86_64 нет: эмулятор не проверит)"
+fi
+
 # 5. Подпись debug-ключом (создаётся один раз)
 KS=${HOME}/.android/debug.keystore
 if [ ! -f "$KS" ]; then
@@ -93,14 +105,26 @@ if [ ! -f "$KS" ]; then
 fi
 
 "$BT/zipalign" -f 4 "$BUILD/apk/unsigned.apk" "$BUILD/apk/aligned.apk"
+# v1+v2+v3 явно: разные установщики и версии Android требуют разных схем.
+# По умолчанию apksigner ограничивается v3 (по minSdk), а часть файловых
+# менеджеров и старых установщиков без v2 отказывается ставить APK.
 "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
+  --min-sdk-version "$MIN_SDK" \
+  --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
   --out "$PROJ/survivor-debug.apk" "$BUILD/apk/aligned.apk"
 
 [ -f "$PROJ/survivor-debug.apk" ] || { echo "APK не создан" >&2; exit 8; }
 
 # 6. Проверка результата: подпись, содержимое, ABI
 echo "--- проверка ---"
-"$BT/apksigner" verify --print-certs "$PROJ/survivor-debug.apk" | head -3
+VERIFY=$("$BT/apksigner" verify --verbose "$PROJ/survivor-debug.apk" 2>/dev/null)
+echo "$VERIFY" | grep -E 'Verifies|scheme' | head -5
+# Достаточно любой схемы, которую понимает minSdk: для API 28 это v2 или v3.
+# apksigner при включённой v3 не пишет v2 — это нормально и не ошибка.
+echo "$VERIFY" | grep -q 'Verifies' \
+  || { echo "APK не подписан — установка не пройдёт" >&2; exit 10; }
+echo "$VERIFY" | grep -qE 'v2 scheme .*: true|v3 scheme .*: true' \
+  || { echo "нет ни v2, ни v3 — Android 8+ не установит" >&2; exit 10; }
 unzip -l "$PROJ/survivor-debug.apk" | grep -E 'classes.dex|libsurvivor.so|AndroidManifest' || {
   echo "в APK нет обязательных файлов" >&2; exit 9; }
 echo "ok: $PROJ/survivor-debug.apk ($(du -h "$PROJ/survivor-debug.apk" | cut -f1))"
