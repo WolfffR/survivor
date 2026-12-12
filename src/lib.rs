@@ -93,6 +93,22 @@ pub fn ffi_bonus() -> i32 {
     ffi::survivor_bonus()
 }
 
+/// Прогресс героя через C-ABI, сырыми числами из контракта.
+pub fn ffi_progress_into(out: &mut [i32], cap: u32) -> i32 {
+    ffi::survivor_progress(out.as_mut_ptr(), cap)
+}
+
+/// Прогресс героя через C-ABI: (уровень, накопленный опыт).
+pub fn ffi_progress() -> Option<(u32, i64)> {
+    let mut out = [0i32; 3];
+    if ffi::survivor_progress(out.as_mut_ptr(), 3) != 0 {
+        return None;
+    }
+    let lo = out[1] as u32 as u64;
+    let hi = out[2] as u32 as u64;
+    Some((out[0] as u32, ((hi << 32) | lo) as i64))
+}
+
 pub fn ffi_kill_all() -> i32 {
     ffi::survivor_kill_all()
 }

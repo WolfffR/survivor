@@ -237,3 +237,63 @@ fn a_save_from_another_content_set_is_refused_with_its_own_code() {
     let missing = CString::new(dir.join("nope.save").to_str().unwrap()).unwrap();
     assert_eq!(survivor::ffi_load(&missing, &d), 16, "нет файла — код 16");
 }
+
+#[test]
+fn progress_comes_through_the_abi_and_lies_inside_the_battle() {
+    // Приложению нужно видеть уровень и опыт, а не только hp: без этого
+    // награда ступени не рисуется на HUD, и игрок не знает, что получил.
+    let dir = scratch("progress");
+    fs::write(
+        dir.join("c.json"),
+        r#"{"mod":"core","seed":3,"hero":{"hp":100,"speed":0},
+            "limits":{"pickup_radius":200000,"spawn_inner":30000,"spawn_outer":40000},
+            "levels":[{"at":1,"effects":[{"kind":"add_damage","amount":5}]},
+                      {"at":3,"effects":[{"kind":"add_damage","amount":7}]}],
+            "enemies":[{"id":"slime","hp":5,"speed":0,"damage":0}],
+            "waves":[{"id":"w1","at":1,"spawns":[{"enemy":"core:slime","count":4}]}]}"#,
+    )
+    .unwrap();
+    let d = CString::new(dir.to_str().unwrap()).unwrap();
+    survivor::ffi_reset();
+    assert_eq!(survivor::ffi_open(&d), 0);
+
+    assert_eq!(
+        survivor::ffi_progress(),
+        Some((0, 0)),
+        "на старте ни опыта, ни ступеней"
+    );
+
+    // Порция выходит на тике 1: до него врагов нет, и killAll убил бы пустоту.
+    survivor::ffi_tick_to(1);
+    survivor::ffi_kill_all();
+    survivor::ffi_tick_to(3);
+    assert_eq!(
+        survivor::ffi_progress(),
+        Some((2, 4)),
+        "четыре опыта перекрыли обе ступени — это видно через C-ABI"
+    );
+    assert_eq!(survivor::ffi_bonus(), 12, "и награды применились к бою");
+
+    // Опыт отдаётся двумя половинами: склеенные обратно они дают ровно то,
+    // что накоплено. Обрезок до i32 соврал бы молча на большом счётчике.
+    let mut raw = [0i32; 3];
+    assert_eq!(survivor::ffi_progress_into(&mut raw, 3), 0);
+    let xp = ((raw[2] as u32 as u64) << 32) | (raw[1] as u32 as u64);
+    assert_eq!((raw[0], xp), (2, 4), "уровень и опыт в одной раскладке");
+}
+
+#[test]
+fn progress_refuses_a_short_buffer_instead_of_writing_past_it() {
+    survivor::ffi_reset();
+    let mut small = [0i32; 2];
+    assert_eq!(
+        survivor::ffi_progress_into(&mut small, 2),
+        2,
+        "буфер короче трёх чисел — отказ, а не запись за границей"
+    );
+    assert_eq!(
+        survivor::ffi_progress(),
+        None,
+        "боя нет — прогресса нет, и это отдельный ответ, а не нули"
+    );
+}

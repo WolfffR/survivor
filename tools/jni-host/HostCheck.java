@@ -84,6 +84,12 @@ public class HostCheck {
         String opts = new String(buf, 0, Math.max(len, 0), "UTF-8");
         check("в предложении есть ключ: " + opts, opts.contains(":"));
 
+        // Прогресс героя: опыт и уровень через JNI, а не только hp.
+        int[] pr = new int[3];
+        check("progress() вернул 0", Native.progress(pr) == 0);
+        check("уровень не отрицательный: " + pr[0], pr[0] >= 0);
+        check("прогресс отвергает короткий массив: 2", Native.progress(new int[2]) == 2);
+
         // Рендер в кадр с копией — проверяем, что буфер реально заполнен.
         int w = 96, h = 64;
         byte[] rgb = new byte[w * h * 3];

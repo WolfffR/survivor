@@ -206,6 +206,15 @@ pub extern "system" fn Java_com_wolf_survivor_Native_flags(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_progress(
+    env: *mut JNIEnv,
+    _class: jclass,
+    out: jintArray,
+) -> jint {
+    unsafe { write_ints(env, out, 3, |p| ffi::survivor_progress(p, 3)) }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_wolf_survivor_Native_choiceOptions(
     env: *mut JNIEnv,
     _class: jclass,

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use hecs::{Entity, World};
 
-use crate::content::{Content, EffectSpec, EnemyDef, Spell, Trigger, Upgrade};
+use crate::content::{Content, EffectSpec, EnemyDef, LevelDef, Spell, Trigger, Upgrade};
 use crate::rng::{sub_seed, Rng};
 
 const CONTACT_RADIUS_DEFAULT: i32 = 1_000;
@@ -14,6 +14,9 @@ pub enum Ev {
     Slow { spell: String, target: String },
     Kill { enemy: String },
     Pickup { xp: i32 },
+    /// Герой перешёл на новую ступень. `level` — номер ступени с 1, `xp` —
+    /// накопленный опыт в момент перехода.
+    LevelUp { level: u32, xp: i64 },
     Choice { options: Vec<String> },
     Chosen { key: String, bonus: i32 },
     Touch { damage: i32, hp_after: i32 },
@@ -198,6 +201,15 @@ pub struct Battle {
     effects: HashMap<&'static str, ApplyFn>,
     /// Ключ выбранного класса забега. None — контент без классов.
     class_key: Option<String>,
+    /// Таблица уровней героя (данные мода). Пусто — уровней нет, и опыт
+    /// копится впустую, как было до этой механики.
+    levels: Vec<LevelDef>,
+    /// Накопленный опыт за забег. Орбы подбирались и раньше, но сумма
+    /// нигде не хранилась: опыт был событием, а не прогрессом.
+    xp: i64,
+    /// Сколько ступеней уже пройдено (`0..=levels.len()`). Индекс в `levels`,
+    /// а не номер уровня: порог следующей ступени — `levels[self.level].at`.
+    level: usize,
 }
 
 impl Battle {
@@ -275,6 +287,9 @@ impl Battle {
             log: Vec::new(),
             effects,
             class_key,
+            levels: content.levels,
+            xp: 0,
+            level: 0,
         };
         battle.fired = vec![0; battle.waves.len()];
         if !start {
@@ -356,6 +371,7 @@ impl Battle {
         if let Ok(mut bonus) = self.world.get::<&mut Bonus>(self.hero) {
             bonus.damage = save.bonus;
         }
+        self.set_progress(save.xp, save.level)?;
         self.hero_dir = (0, 0);
         Ok(())
     }
@@ -587,6 +603,34 @@ impl Battle {
 
     pub fn bonus(&self) -> i32 {
         self.world.get::<&Bonus>(self.hero).map(|b| b.damage).unwrap_or(0)
+    }
+
+    /// Накопленный опыт забега.
+    pub fn xp(&self) -> i64 {
+        self.xp
+    }
+
+    /// Сколько ступеней уровня герой уже прошёл (0 — ни одной).
+    pub fn level(&self) -> u32 {
+        self.level as u32
+    }
+
+    /// Восстановить опыт и номер ступени из сейва.
+    fn set_progress(&mut self, xp: i64, level: u32) -> Result<(), PlayError> {
+        // Ступень выше таблицы — сейв от контента, где уровней было больше.
+        // Молча обрезать нельзя: игрок потеряет уже полученные награды.
+        if level as usize > self.levels.len() {
+            return Err(PlayError {
+                detail: format!(
+                    "в сейве уровень {level}, а ступеней в контенте {}",
+                    self.levels.len()
+                ),
+                key: "save.level".into(),
+            });
+        }
+        self.xp = xp;
+        self.level = level as usize;
+        Ok(())
     }
 
     /// Экранные координаты снарядов на поле (для отладочного рендера).
@@ -935,6 +979,44 @@ impl Battle {
         self.log.push(format!("тик {}: подбор опыта {total}", self.tick));
         self.events.push(Ev::Pickup { xp: total });
         self.emit_pickup()?;
+        // Опыт — прогресс, а не только событие: раньше сумма нигде не жила,
+        // и таблица уровней не могла на неё опираться.
+        self.gain_xp(total as i64)?;
+        Ok(())
+    }
+
+    /// Начислить опыт и поднять все ступени, чей порог перекрыт.
+    ///
+    /// Пороги проверяются в цикле, а не одним `if`: одна крупная орба законно
+    /// перекрывает сразу две ступени, и терять вторую нельзя. Эффекты каждой
+    /// ступени применяются по порядку объявления — как пассивки класса.
+    fn gain_xp(&mut self, amount: i64) -> Result<(), PlayError> {
+        if amount <= 0 {
+            return Ok(());
+        }
+        // Опыт копится ВСЕГДА, таблица уровней лишь решает, когда он даёт
+        // награду. Иначе контент без `levels` терял бы прогресс, а сейв,
+        // записанный без таблицы, не смог бы его вернуть.
+        self.xp += amount;
+        if self.levels.is_empty() {
+            return Ok(());
+        }
+        while let Some(def) = self.levels.get(self.level) {
+            if self.xp < def.at {
+                break;
+            }
+            let effects = def.effects.clone();
+            self.level += 1;
+            let label = format!("level:{}", self.level);
+            for ef in &effects {
+                self.apply(self.hero, ef, &label)?;
+            }
+            self.log.push(format!(
+                "тик {}: уровень {}, опыт {}",
+                self.tick, self.level, self.xp
+            ));
+            self.events.push(Ev::LevelUp { level: self.level as u32, xp: self.xp });
+        }
         Ok(())
     }
 

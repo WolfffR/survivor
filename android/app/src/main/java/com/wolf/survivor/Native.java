@@ -193,6 +193,16 @@ public final class Native {
     public static native int rgb565Len(int width, int height, int stride);
 
     /**
+     * Прогресс героя: out длиной минимум 3 — [level, xpLow, xpHigh].
+     *
+     * <p>Опыт 64-битный и отдаётся двумя половинами: обрезанный счётчик соврал
+     * бы молча. Уровень — число пройденных ступеней (0 — ни одной).
+     *
+     * @return 0 успех; 2 массив мал; 9 нет боя
+     */
+    public static native int progress(int[] out);
+
+    /**
      * Записать прогресс боя (тик, волну, героя, бонус) в файл.
      *
      * <p>Атомарно: временный файл рядом, sync, rename. Обрыв записи не портит

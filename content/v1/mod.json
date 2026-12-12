@@ -102,6 +102,13 @@
       "spawns": [{ "enemy": "v1:warden", "count": 1 }]
     }
   ],
+  "levels": [
+    { "at": 4,  "effects": [{ "kind": "add_damage", "amount": 2 }] },
+    { "at": 10, "effects": [{ "kind": "add_damage", "amount": 3 }] },
+    { "at": 18, "effects": [{ "kind": "add_damage", "amount": 4 }] },
+    { "at": 28, "effects": [{ "kind": "add_damage", "amount": 5 }] },
+    { "at": 40, "effects": [{ "kind": "add_damage", "amount": 6 }] }
+  ],
   "upgrades": [
     { "id": "sharp", "effects": [{ "kind": "add_damage", "amount": 3 }] },
     { "id": "keen", "effects": [{ "kind": "add_damage", "amount": 6 }] },

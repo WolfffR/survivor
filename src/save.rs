@@ -18,7 +18,7 @@ use crate::content::{Content, ModRef};
 use crate::sim::Battle;
 
 /// Версия формата сейва. Растёт, когда меняется смысл полей.
-pub const SAVE_SCHEMA: u32 = 2;
+pub const SAVE_SCHEMA: u32 = 3;
 
 #[derive(Debug)]
 pub struct SaveError {
@@ -65,6 +65,13 @@ pub struct Save {
     /// Тик без расписания не восстанавливает ритм: после загрузки заклинание
     /// выстрелило бы сразу вместо «через остаток интервала».
     pub spells: Vec<(String, u32)>,
+    /// Накопленный опыт и число пройденных ступеней.
+    ///
+    /// Схемы 1–2 их не знали, и это не ошибка чтения: в тех забегах уровней
+    /// не было вовсе, поэтому 0 — правда про тот забег, а не потеря прогресса.
+    /// Награды ступеней лежат в `bonus` числом и второй раз не выдаются.
+    pub xp: i64,
+    pub level: u32,
 }
 
 impl Save {
@@ -85,6 +92,8 @@ impl Save {
             spawned_so_far: b.wave_progress().2,
             chose: b.chose(),
             spells: b.spell_schedule(),
+            xp: b.xp(),
+            level: b.level(),
         }
     }
 
@@ -120,6 +129,7 @@ impl Save {
                 "chose": self.chose,
             },
             "spells": spells,
+            "progress": { "xp": self.xp, "level": self.level },
         })
         .to_string()
     }
@@ -220,6 +230,18 @@ impl Save {
                 })
                 .collect::<Result<_, SaveError>>()?,
         };
+        let progress = obj.get("progress");
+        let xp = progress
+            .and_then(|p| p.get("xp"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        if xp < 0 {
+            return Err(e("progress.xp", "опыт не может быть отрицательным"));
+        }
+        let level = progress
+            .and_then(|p| p.get("level"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32;
         Ok(Self {
             schema,
             mods,
@@ -234,6 +256,8 @@ impl Save {
             spawned_so_far,
             chose,
             spells,
+            xp,
+            level,
         })
     }
 

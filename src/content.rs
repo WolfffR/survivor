@@ -161,6 +161,20 @@ pub struct ClassDef {
     pub passives: Vec<EffectSpec>,
 }
 
+/// Ступень уровня героя: порог накопленного опыта и эффекты, которые он
+/// получает при её достижении.
+///
+/// Это данные, а не ветка в движке: что даёт уровень, решает автор мода, а
+/// эффекты берутся из того же реестра (`EFFECT_RULES`), что улучшения и
+/// пассивки класса. Пустая таблица — уровень не работает вовсе, и опыт
+/// копится впустую, как раньше: старые `content/*.json` играют как играли.
+#[derive(Clone, Debug)]
+pub struct LevelDef {
+    /// Порог НАКОПЛЕННОГО опыта. Пороги обязаны строго расти.
+    pub at: i64,
+    pub effects: Vec<EffectSpec>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Content {
     pub spells: Vec<Spell>,
@@ -183,6 +197,9 @@ pub struct Content {
     /// Выбранный класс забега. None — старое поведение: статы из `hero`,
     /// активны все заклинания контента.
     pub class: Option<ClassDef>,
+    /// Таблица уровней: порог опыта -> эффекты. Пусто — уровней нет.
+    /// Порядок — по возрастанию порога, проверяется загрузчиком.
+    pub levels: Vec<LevelDef>,
 }
 
 /// Один загруженный мод: ключ и версия из поля `version` его json.
@@ -403,6 +420,7 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
     // именно уехало в сейв.
     let mut mods: HashMap<String, (String, String)> = HashMap::new();
     let mut look = Look::default();
+    let mut levels: Vec<LevelDef> = Vec::new();
 
     for (path, file) in &paths {
         let text = fs::read_to_string(path)
@@ -665,6 +683,31 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
                 upgrades.insert(up.key.clone(), (up, file.clone()));
             }
         }
+        if let Some(list) = root.get("levels") {
+            for (i, item) in as_array(list, file, "levels")?.iter().enumerate() {
+                let key = format!("levels #{i}");
+                let at = item
+                    .get("at")
+                    .and_then(|v| v.as_i64())
+                    .ok_or_else(|| err(file, &key, "нет порога at"))?;
+                if at <= 0 {
+                    return Err(err(file, &key, "порог at должен быть > 0"));
+                }
+                // Ступень, которая не выше предыдущей, никогда не наступит:
+                // это опечатка в моде, а не «две награды на одном опыте».
+                if let Some(prev) = levels.last() {
+                    if at <= prev.at {
+                        return Err(err(
+                            file,
+                            &key,
+                            format!("пороги обязаны строго расти: {at} после {}", prev.at),
+                        ));
+                    }
+                }
+                let effects = parse_effects(item, file, &key)?;
+                levels.push(LevelDef { at, effects });
+            }
+        }
     }
 
     let enemy_keys: HashMap<String, String> = enemies
@@ -746,6 +789,7 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
             list
         },
         class,
+        levels,
     })
 }
 
