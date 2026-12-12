@@ -229,8 +229,8 @@ impl Battle {
     }
 
     /// Как выглядит игра. Только рендер, на бой не влияет.
-    pub fn look(&self) -> crate::content::Look {
-        self.look
+    pub fn look(&self) -> &crate::content::Look {
+        &self.look
     }
 
     /// Мировых единиц на пиксель экрана — из контента.

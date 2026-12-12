@@ -161,7 +161,7 @@ pub struct Content {
 /// должен менять это без пересборки, и это НЕ влияет на столкновения.
 /// Радиус попадания живёт в `Limits.contact_radius` и измеряется в мировых
 /// единицах; радиус рисунка — в пикселях экрана. Смена скина не двинет бой.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Look {
     pub bg: [u8; 3],
     pub hero_color: [u8; 3],
@@ -170,6 +170,91 @@ pub struct Look {
     pub hero_radius: i32,
     pub enemy_radius: i32,
     pub shot_radius: i32,
+    /// Спрайт врага: маска 1 бит на пиксель, построчно, ширина = высота.
+    /// Пусто — враг рисуется кругом радиуса `enemy_radius`.
+    /// Маска нарисована как данные и не влияет на столкновения: попадание
+    /// по-прежнему считается в мировых единицах через contact_radius.
+    pub enemy_sprite: Sprite,
+}
+
+/// Спрайт как данные: маска покрытия, а не картинка.
+///
+/// Почему маска, а не PNG: для проверки «меняется только вид» достаточно
+/// формы. Цвет берётся из `enemy_color`, поэтому скин = форма + цвет,
+/// и ни то, ни другое не трогает симуляцию. Картинку с альфой можно
+/// добавить позже — интерфейс `cover()` не изменится.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sprite {
+    pub size: u32,
+    /// size*size бит, 0 = не рисовать, 1 = рисовать. Построчно слева направо.
+    pub mask: Vec<u8>,
+}
+
+impl Sprite {
+    pub fn empty() -> Self {
+        Self { size: 0, mask: Vec::new() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.size == 0 || self.mask.is_empty()
+    }
+
+    /// Закрашен ли пиксель (x, y) в координатах спрайта.
+    pub fn cover(&self, x: u32, y: u32) -> bool {
+        if self.size == 0 || x >= self.size || y >= self.size {
+            return false;
+        }
+        let i = (y * self.size + x) as usize;
+        let byte = i / 8;
+        if byte >= self.mask.len() {
+            return false;
+        }
+        self.mask[byte] & (1 << (i % 8)) != 0
+    }
+
+    /// Разобрать спрайт из строк вида "..**..", ".*..*.".
+    /// `*` и `#` равнозначны — `*` удобнее, когда маска лежит в JSON.
+    /// Одна строка — верхний ряд. Все строки одной длины.
+    pub fn from_rows(rows: &[&str]) -> Result<Self, String> {
+        if rows.is_empty() {
+            return Ok(Self::empty());
+        }
+        let size = rows[0].len() as u32;
+        if size == 0 {
+            return Err("спрайт: пустая строка".into());
+        }
+        if rows.len() as u32 != size {
+            return Err(format!(
+                "спрайт: {} строк при ширине {size} — нужен квадрат",
+                rows.len()
+            ));
+        }
+        for (i, r) in rows.iter().enumerate() {
+            if r.len() as u32 != size {
+                return Err(format!(
+                    "спрайт: строка {i} длиной {} при ширине {size}",
+                    r.len()
+                ));
+            }
+        }
+        let mut mask = vec![0u8; (size as usize * size as usize).div_ceil(8)];
+        for (y, row) in rows.iter().enumerate() {
+            for (x, ch) in row.chars().enumerate() {
+                let on = match ch {
+                    '#' | '*' => true,
+                    '.' | ' ' => false,
+                    other => {
+                        return Err(format!("спрайт: недопустимый символ {other:?}"));
+                    }
+                };
+                if on {
+                    let i = y as u32 * size + x as u32;
+                    mask[(i / 8) as usize] |= 1 << (i % 8);
+                }
+            }
+        }
+        Ok(Self { size, mask })
+    }
 }
 
 impl Default for Look {
@@ -182,6 +267,7 @@ impl Default for Look {
             hero_radius: 6,
             enemy_radius: 5,
             shot_radius: 2,
+            enemy_sprite: Sprite::empty(),
         }
     }
 }
@@ -333,6 +419,16 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
                     out[i] = n as u8;
                 }
                 Ok(out)
+            }
+            if let Some(sp) = v.get("enemy_sprite") {
+                let rows: Vec<&str> = sp
+                    .as_array()
+                    .ok_or_else(|| err(file, "look.enemy_sprite", "массив строк"))?
+                    .iter()
+                    .map(|r| r.as_str().ok_or_else(|| err(file, "look.enemy_sprite", "строка")))
+                    .collect::<Result<_, _>>()?;
+                look.enemy_sprite = Sprite::from_rows(&rows)
+                    .map_err(|m| err(file, "look.enemy_sprite", m))?;
             }
             if let Some(c) = v.get("bg") { look.bg = color(c, file, "look.bg")?; }
             if let Some(c) = v.get("hero_color") { look.hero_color = color(c, file, "look.hero_color")?; }

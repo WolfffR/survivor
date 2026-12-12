@@ -151,6 +151,36 @@ impl Frame {
         }
     }
 
+    /// Нарисовать спрайт с центром в (cx, cy). Форма берётся из маски,
+    /// цвет — из вида. Позиция не округляется: центр спрайта там же, где
+    /// был бы центр круга.
+    pub fn sprite(&mut self, cx: i32, cy: i32, sprite: &crate::content::Sprite, color: [u8; 3]) {
+        if sprite.is_empty() {
+            return;
+        }
+        let size = sprite.size as i32;
+        let half = size / 2;
+        let left = cx - half;
+        let top = cy - half;
+        for y in 0..size {
+            let py = top + y;
+            if py < 0 || py >= self.height as i32 {
+                continue;
+            }
+            for x in 0..size {
+                if !sprite.cover(x as u32, y as u32) {
+                    continue;
+                }
+                let px = left + x;
+                if px < 0 || px >= self.width as i32 {
+                    continue;
+                }
+                let i = ((py as u32 * self.width + px as u32) * 3) as usize;
+                self.pixels[i..i + 3].copy_from_slice(&color);
+            }
+        }
+    }
+
     /// Залить диск. Публичный, чтобы тест мог сверить его с эталонной формулой
     /// пиксель в пиксель.
     pub fn disc(&mut self, cx: i32, cy: i32, radius: i32, color: [u8; 3]) {
@@ -224,7 +254,11 @@ impl Frame {
         for (_, ex, ey) in battle.enemies_xy() {
             let x = override_x.unwrap_or(ex);
             let (px, py) = cam.to_screen(x, ey, width, height);
-            self.disc(px, py, look.enemy_radius, look.enemy_color);
+            if look.enemy_sprite.is_empty() {
+                self.disc(px, py, look.enemy_radius, look.enemy_color);
+            } else {
+                self.sprite(px, py, &look.enemy_sprite, look.enemy_color);
+            }
         }
         for (sx, sy) in battle.shots_xy() {
             let (px, py) = cam.to_screen(sx, sy, width, height);
