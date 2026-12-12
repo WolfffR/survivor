@@ -936,13 +936,29 @@ impl Battle {
             .filter(|(_, s)| matches!(s.spell.trigger, Trigger::Interval { .. }) && self.tick >= s.next)
             .map(|(i, _)| i)
             .collect();
+        // Цель держится между выстрелами одного тика, пока жива.
+        //
+        // Раньше `nearest_living()` звался НА КАЖДОЕ заклинание — O(N) на
+        // выстрел. При 64 заклинаниях и 10k врагов тик стоил 1643 мкс
+        // (замер: `SPELLS=64 examples/prof_spells.rs`). Внутри тика позиции
+        // не меняются (движение идёт позже), поэтому живой ближайший остаётся
+        // ближайшим, и повторный проход по миру — чистая работа впустую.
+        // Пересчёт нужен только когда цель погибла, а это бывает не каждый тик.
+        let mut cached: Option<Entity> = None;
         for idx in due {
             let every = match self.spells[idx].spell.trigger {
                 Trigger::Interval { every } => every,
                 _ => continue,
             };
             self.spells[idx].next = self.tick + every;
-            let Some(target) = self.nearest_living() else { continue };
+            let target = match cached {
+                Some(t) if self.is_alive(t) => t,
+                _ => {
+                    let Some(t) = self.nearest_living() else { continue };
+                    cached = Some(t);
+                    t
+                }
+            };
             let effects = self.spells[idx].spell.effects.clone();
             let key = self.spells[idx].spell.key.clone();
             for ef in &effects {
@@ -1347,6 +1363,13 @@ impl Battle {
             }
         }
         Ok(())
+    }
+
+    /// Жив ли враг к этому моменту тика. Врага, убитого предыдущим
+    /// заклинанием, `reap()` ещё не убрал, и `nearest_living()` его пропускает
+    /// по `hp <= 0` — кэшу цели нужен тот же признак.
+    fn is_alive(&self, e: Entity) -> bool {
+        self.world.get::<&Hp>(e).map(|h| h.cur > 0).unwrap_or(false)
     }
 
     /// Ближайший к ГЕРОЮ живой враг. Расстояние считается от позиции героя,
