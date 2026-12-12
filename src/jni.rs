@@ -416,3 +416,34 @@ pub extern "system" fn Java_com_wolf_survivor_Native_load(
         ffi::survivor_load(p.as_ptr(), d.as_ptr())
     }
 }
+
+/// Кадр длиной `frame_ms`: отдать абсолютный тик по СУММЕ игрового времени.
+/// out — массив минимум из 1: [tick]. Тик не двигает — шагает runTo/draw.
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_clockAdvance(
+    env: *mut JNIEnv,
+    _class: jclass,
+    frame_ms: jint,
+    out: jintArray,
+) -> jint {
+    unsafe {
+        write_ints(env, out, 1, |p| {
+            let mut tick = 0u32;
+            let code = ffi::survivor_clock_advance(frame_ms.max(0) as u32, &mut tick);
+            if code == 0 {
+                *p = tick as i32;
+            }
+            code
+        })
+    }
+}
+
+/// Накопленное игровое время и частота тиков: out = [msLow, msHigh, rateHz].
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_clock(
+    env: *mut JNIEnv,
+    _class: jclass,
+    out: jintArray,
+) -> jint {
+    unsafe { write_ints(env, out, 3, |p| ffi::survivor_clock(p, 3)) }
+}

@@ -354,6 +354,11 @@ pub struct Limits {
     /// за бой. Жанровое правило «выбор между волнами»; по умолчанию false —
     /// прежнее поведение, чтобы старые фикстуры не меняли исход боя.
     pub choice_per_wave: bool,
+    /// Частота тиков симуляции: сколько тиков в игровой секунде. Отдельно от
+    /// FPS: кадров может прийти 30, 60 или 144 в секунду, а мир обязан
+    /// двигаться одинаково, поэтому тик считается по СУММЕ времени
+    /// (`clock::SimClock`), а не по числу кадров.
+    pub tick_hz: u32,
 }
 
 impl Default for Limits {
@@ -369,6 +374,7 @@ impl Default for Limits {
             spawn_inner: 70_000,
             spawn_outer: 95_000,
             choice_per_wave: false,
+            tick_hz: 60,
         }
     }
 }
@@ -494,6 +500,7 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
             lim!("choice_count", choice_count, u32, 1);
             lim!("spawn_inner", spawn_inner, i32, 0);
             lim!("spawn_outer", spawn_outer, i32, 0);
+            lim!("tick_hz", tick_hz, u32, 1);
             if limits.spawn_outer < limits.spawn_inner {
                 return Err(err(
                     file,

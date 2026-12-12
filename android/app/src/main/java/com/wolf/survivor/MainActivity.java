@@ -62,6 +62,22 @@ public class MainActivity extends Activity {
         }
         report.append('\n');
 
+        // Часы кадра: тик по СУММЕ игрового времени, а не по числу кадров.
+        // Здесь это отчёт, а не игровой цикл: цикл появится с SurfaceView,
+        // и он позовёт ровно эти два метода.
+        int[] clockInfo = new int[3];
+        if (Native.open(contentDir.getAbsolutePath()) == 0 && Native.clock(clockInfo) == 0) {
+            report.append("частота тиков: ").append(clockInfo[2]).append(" Гц\n");
+            int[] tickOut = new int[1];
+            int target = 0;
+            // 60 кадров по 16 мс — это 0.96 с: 57 тиков при 60 Гц, а не ноль.
+            for (int i = 0; i < 60; i++) {
+                if (Native.clockAdvance(16, tickOut) != 0) break;
+                target = tickOut[0];
+            }
+            report.append("60 кадров по 16 мс -> тик ").append(target).append('\n');
+        }
+
         int[] flags = new int[2];
         if (Native.flags(flags) == 0) {
             report.append("флаги: пауза=").append(flags[0])

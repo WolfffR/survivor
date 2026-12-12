@@ -126,6 +126,32 @@ public class HostCheck {
         check("renderFrame -> 0, получили " + rc, rc == 0);
         check("PNG создан и не пуст: " + png.length() + " байт", png.length() > 0);
 
+        // Часы кадра: тик по сумме времени, а не по числу кадров.
+        Native.reset();
+        check("reset() -> боя нет, часы не заведены: clockAdvance -> 19",
+              Native.clockAdvance(16, new int[1]) == 19);
+        check("open() снова -> 0", Native.open(content) == 0);
+        int[] tickOut = new int[1];
+        check("clockAdvance(16) -> 0", Native.clockAdvance(16, tickOut) == 0);
+        check("частота тиков из контента > 0: " + Native.clock(new int[3]),
+              Native.clock(new int[3]) == 0);
+        int[] clockInfo = new int[3];
+        Native.clock(clockInfo);
+        check("clock() отдаёт частоту 60 по умолчанию: " + clockInfo[2], clockInfo[2] == 60);
+        // Свежий бой: проверка темпа не должна наследовать 16 мс выше.
+        Native.reset();
+        check("open() перед замером темпа -> 0", Native.open(content) == 0);
+        int t30 = 0;
+        for (int i = 0; i < 30; i++) { Native.clockAdvance(33, tickOut); t30 = tickOut[0]; }
+        // 30 кадров по 33 мс = 990 мс, это 59 тиков при 60 Гц.
+        check("30 кадров по 33 мс -> тик 59, получили " + t30, t30 == 59);
+        int t60 = 0;
+        for (int i = 0; i < 60; i++) { Native.clockAdvance(16, tickOut); t60 = tickOut[0]; }
+        // +960 мс к 990 = 1950 мс, это 117 тиков: FPS не удваивает скорость.
+        check("итого 1950 мс -> тик 117 при любом темпе кадров, получили " + t60, t60 == 117);
+        check("clockAdvance отвергает короткий массив: 2",
+              Native.clockAdvance(16, new int[0]) == 2);
+
         // Сейв и загрузка: путь, которым приложение сохраняет забег.
         File save = File.createTempFile("survivor-run", ".save");
         int cs = Native.save(save.getAbsolutePath(), content);

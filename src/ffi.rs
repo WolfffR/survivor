@@ -9,11 +9,16 @@
 use std::path::Path;
 use std::sync::Mutex;
 
+use crate::clock::SimClock;
 use crate::render::{Camera, Frame};
 use crate::{load_dir, Battle};
 
 static BATTLE: Mutex<Option<Battle>> = Mutex::new(None);
 static FRAME: Mutex<Option<Frame>> = Mutex::new(None);
+/// Игровое время кадра. Живёт рядом с боем: частота тиков приходит из контента
+/// (`limits.tick_hz`), а перевод «миллисекунды → тик» обязан быть один на всё
+/// приложение, иначе физика зависит от FPS.
+static CLOCK: Mutex<Option<SimClock>> = Mutex::new(None);
 
 /// Версия сборки — приложение может показать её и проверить, что .so свежая.
 #[no_mangle]
@@ -44,9 +49,13 @@ pub extern "C" fn survivor_open(content_dir: *const std::os::raw::c_char) -> i32
         Ok(b) => b,
         Err(_) => return 5,
     };
+    let rate = battle.tick_hz();
     match BATTLE.lock() {
         Ok(mut g) => *g = Some(battle),
         Err(_) => return 8,
+    }
+    if let Ok(mut c) = CLOCK.lock() {
+        *c = Some(SimClock::new(rate));
     }
     0
 }
@@ -121,6 +130,9 @@ pub extern "C" fn survivor_reset() -> i32 {
     }
     if let Ok(mut g) = FRAME.lock() {
         *g = None;
+    }
+    if let Ok(mut c) = CLOCK.lock() {
+        *c = None;
     }
     0
 }
@@ -668,11 +680,84 @@ pub extern "C" fn survivor_load(
         Ok(b) => b,
         Err(_) => return 18,
     };
+    let rate = battle.tick_hz();
+    let tick = battle.tick();
     match BATTLE.lock() {
-        Ok(mut g) => {
-            *g = Some(battle);
+        Ok(mut g) => *g = Some(battle),
+        Err(_) => return 8,
+    }
+    // Время забега не начинается с нуля: бой продолжается с тика сейва,
+    // и первый кадр не имеет права откатить его назад.
+    if let Ok(mut c) = CLOCK.lock() {
+        let mut clock = SimClock::new(rate);
+        clock.rebase(tick);
+        *c = Some(clock);
+    }
+    0
+}
+
+/// Учесть кадр длиной `frame_ms` и отдать абсолютный тик, до которого бой
+/// обязан дойти. Именно это число приложение передаёт в `survivor_run_to` /
+/// `survivor_draw`: тик считается по СУММЕ времени, а не по числу кадров,
+/// поэтому 30 и 144 кадра в секунду дают одинаковый мир.
+///
+/// Тик не двигает: шагает его обычный `run_to`. Так «сколько прошло времени»
+/// и «сделать шаг» — разные решения, и одно можно проверить без другого.
+///
+/// 0 при успехе; 2 нулевой указатель; 19 часы не заведены (боя нет).
+#[no_mangle]
+pub extern "C" fn survivor_clock_advance(frame_ms: u32, out_tick: *mut u32) -> i32 {
+    if out_tick.is_null() {
+        return 2;
+    }
+    // Пауза не копит время — и это проверяется по ФАКТУ состояния боя, а не
+    // вторым флагом рядом с часами: второй флаг разъезжается с первым, и
+    // «снял паузу — бой догнал минуту» получается молча.
+    let paused = match BATTLE.lock() {
+        Ok(g) => match g.as_ref() {
+            Some(b) => b.paused(),
+            None => return 19,
+        },
+        Err(_) => return 8,
+    };
+    let mut c = match CLOCK.lock() {
+        Ok(c) => c,
+        Err(_) => return 8,
+    };
+    match c.as_mut() {
+        Some(clock) => {
+            let tick = if paused { clock.target_tick() } else { clock.advance(frame_ms) };
+            unsafe { *out_tick = tick };
             0
         }
-        Err(_) => 8,
+        None => 19,
+    }
+}
+
+/// Накопленное игровое время кадра в миллисекундах и частота тиков.
+/// out — массив минимум из 3 i32: [elapsed_ms low, elapsed_ms high, rate_hz].
+/// Нужно приложению для отладки и тесту — чтобы проверить, что пауза время
+/// не копит, не читая состояние мира.
+/// 0 при успехе; 2 буфер мал; 19 часы не заведены.
+#[no_mangle]
+pub extern "C" fn survivor_clock(out: *mut i32, cap: u32) -> i32 {
+    if out.is_null() || cap < 3 {
+        return 2;
+    }
+    let c = match CLOCK.lock() {
+        Ok(c) => c,
+        Err(_) => return 8,
+    };
+    match c.as_ref() {
+        Some(clock) => {
+            let ms = clock.elapsed_ms();
+            unsafe {
+                *out = ms as u32 as i32;
+                *out.add(1) = (ms >> 32) as u32 as i32;
+                *out.add(2) = clock.rate_hz() as i32;
+            }
+            0
+        }
+        None => 19,
     }
 }

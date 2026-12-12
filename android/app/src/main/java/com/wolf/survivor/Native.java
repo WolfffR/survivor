@@ -79,6 +79,30 @@ public final class Native {
     public static native int runTo(int tick);
 
     /**
+     * Кадр длиной {@code frameMs} миллисекунд: вернуть абсолютный тик, до
+     * которого бой обязан дойти, и положить его в {@code out[0]}.
+     *
+     * <p>Тик считается по СУММЕ игрового времени, а не по числу кадров:
+     * 30, 60 и 144 кадра в секунду дают один и тот же мир. Округлять длину
+     * каждого кадра нельзя — 16 мс при 60 Гц это 0.96 тика, и после
+     * округления вниз тик не сдвинется никогда.
+     *
+     * <p>На паузе время не копится: кадры можно звать, тик останется прежним.
+     * Тик НЕ двигает — шагает runTo/draw/drawRgb565.
+     *
+     * @return 0 успех; 2 массив мал; 19 часы не заведены (боя нет)
+     */
+    public static native int clockAdvance(int frameMs, int[] out);
+
+    /**
+     * Накопленное игровое время кадра и частота тиков из контента:
+     * {@code out = [msLow, msHigh, rateHz]} (время 64-битное, двумя половинами).
+     *
+     * @return 0 успех; 2 массив мал; 19 часы не заведены
+     */
+    public static native int clock(int[] out);
+
+    /**
      * Самый быстрый путь отрисовки: довести бой до тика, нарисовать кадр
      * ВНУТРИ библиотеки и ничего не копировать. Затем взять буфер через
      * framePtr() и показать его на экране.
@@ -169,6 +193,7 @@ public final class Native {
             case 16: return "save file unreadable or unwritable";
             case 17: return "save from another content set";
             case 18: return "save progress does not fit the content";
+            case 19: return "clock not started";
             case -1: return "content load failed";
             default: return "unknown code " + code;
         }

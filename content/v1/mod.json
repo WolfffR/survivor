@@ -8,6 +8,7 @@
     "max_spawn": 16,
     "choice_count": 3,
     "choice_per_wave": true,
+    "tick_hz": 60,
     "contact_radius": 1200,
     "pickup_radius": 40000,
     "spawn_inner": 30000,

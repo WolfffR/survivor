@@ -1,3 +1,4 @@
+pub mod clock;
 pub mod content;
 pub mod save;
 mod ffi;
@@ -12,6 +13,7 @@ mod sim;
 pub const VERSION_CODE: u32 = 1;
 
 pub use content::{load_dir, load_dirs, Content, LoadError, ModRef};
+pub use clock::SimClock;
 pub use save::{Save, SaveError, SAVE_SCHEMA};
 pub use render::{rgb565, rgb565_to_rgb, Camera, Frame, PackError, BG, ENEMY_COLOR, HERO_COLOR, SHOT_COLOR};
 pub use rng::{sub_seed, Rng};
@@ -148,6 +150,26 @@ pub fn ffi_draw_rgb565(out: &mut [u16], tick: u32, width: u32, height: u32, stri
 
 pub fn ffi_rgb565_len(width: u32, height: u32, stride: u32) -> u32 {
     ffi::survivor_rgb565_len(width, height, stride)
+}
+
+/// Учесть кадр длиной `frame_ms` и получить абсолютный тик по сумме времени.
+pub fn ffi_clock_advance(frame_ms: u32) -> Option<u32> {
+    let mut tick = 0u32;
+    if ffi::survivor_clock_advance(frame_ms, &mut tick) != 0 {
+        return None;
+    }
+    Some(tick)
+}
+
+/// Накопленное игровое время кадра (мс) и частота тиков через C-ABI.
+pub fn ffi_clock() -> Option<(u64, u32)> {
+    let mut out = [0i32; 3];
+    if ffi::survivor_clock(out.as_mut_ptr(), 3) != 0 {
+        return None;
+    }
+    let lo = out[0] as u32 as u64;
+    let hi = out[1] as u32 as u64;
+    Some(((hi << 32) | lo, out[2] as u32))
 }
 
 pub fn ffi_save(path: &std::ffi::CStr, content: &std::ffi::CStr) -> i32 {
