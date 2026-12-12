@@ -539,3 +539,51 @@ fn logging_works_without_the_network() {
         "add() не пишет в файл: журнал существует только в памяти"
     );
 }
+
+#[test]
+fn a_failed_frame_reports_its_code_instead_of_returning_silently() {
+    // Причина «чёрного экрана» на телефоне: renderFrameOnce выходил по
+    // раннему return, и НИ КОД, НИ ПРИЧИНА не попадали в журнал. Цикл жив,
+    // кадров нет, догадаться невозможно. Логи с устройства это подтвердили:
+    // «нет кадра 3208 мс, поток TIMED_WAITING» и ни слова про отрисовку.
+    let gv = read("android/app/src/main/java/com/wolf/survivor/GameView.java");
+
+    let i = gv.find("private void renderFrameOnce").expect("нет renderFrameOnce");
+    let rest = &gv[i..];
+    let end = rest.find("\n    }\n").unwrap_or(rest.len());
+    let body = &rest[..end];
+
+    assert!(
+        body.contains("Diag.add"),
+        "renderFrameOnce снова молчит: код отказа не попадёт в журнал"
+    );
+    // Код drawArgb не должен теряться.
+    assert!(
+        body.contains("int code = Native.drawArgb"),
+        "код возврата drawArgb не сохраняется — причину не узнать"
+    );
+    // Логирование смены кода, а не каждого кадра: иначе 60 строк в секунду.
+    assert!(
+        body.contains("lastDrawCode"),
+        "нет защиты от заливки журнала: код будет писаться каждый кадр"
+    );
+
+    let ma = read("android/app/src/main/java/com/wolf/survivor/MainActivity.java");
+    // Ищем по смыслу: код open() обязан попасть в журнал вместе с путём.
+    let open_i = ma.find("Native.open(contentDir.getAbsolutePath())")
+        .expect("нет вызова open");
+    let after = &ma[open_i..];
+    let window = &after[..after.len().min(300)];
+    assert!(
+        window.contains("Diag.add(\"open(\""),
+        "код open() не журналируется: провал инициализации уйдёт молча"
+    );
+    assert!(
+        ma.contains("reasonText()"),
+        "нет текста причины отказа — журнал скажет «код 13» и ничего больше"
+    );
+    assert!(
+        gv.contains("первый кадр показан"),
+        "нет отметки первого удачного кадра: не отличить «не рисовалось» от «рисовалось»"
+    );
+}

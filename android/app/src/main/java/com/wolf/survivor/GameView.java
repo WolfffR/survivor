@@ -67,6 +67,9 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     /** Счётчики подряд идущих сбоев: показываем причину, но не умираем. */
     private int tickErrors;
     private int frameErrors;
+    /** Последний код отказа отрисовки: логируем смену, а не каждый кадр. */
+    private int lastDrawCode;
+    private boolean firstFrameLogged;
     /** Цикл остановлен из-за фатальной ошибки — ждём тапа на перезапуск. */
     private volatile boolean failed;
     private volatile boolean recoverHint;
@@ -185,7 +188,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     @Override
     public void run() {
         lastFrameNanos = System.nanoTime();
-        Diag.add("цикл запущен");
+        Diag.add("цикл запущен, target=" + (target == null ? "НЕТ" : (target.width + "x" + target.height)));
         while (running) {
             if (paused) {
                 sleepQuiet(50);
@@ -304,7 +307,15 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         // Снимок на весь кадр: если surfaceChanged подменит размер посреди
         // отрисовки, дорисуем в свой Target, а не в чужой массив.
         FrameTarget t = target;
-        if (t == null || t.bitmap.isRecycled()) {
+        if (t == null) {
+            if (lastDrawCode != -1000) {   // один раз, а не 60 в секунду
+                lastDrawCode = -1000;
+                Diag.add("кадра ещё нет: surfaceChanged не приходил");
+            }
+            return;
+        }
+        if (t.bitmap.isRecycled()) {
+            Diag.add("bitmap освобождён — жду нового surfaceChanged");
             return;
         }
         int w = t.width;
@@ -314,9 +325,19 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         // Раньше было draw -> framePtr -> rgbToArgb, и указатель читался
         // после снятия блокировки: смена размера пересоздавала буфер, и мы
         // читали освобождённую память.
-        if (Native.drawArgb(t.pixels, targetTick, w, h) != 0) {
+        int code = Native.drawArgb(t.pixels, targetTick, w, h);
+        if (code != 0) {
+            // Молчаливый выход тут и был причиной «чёрного экрана»: цикл
+            // жив, кадров нет, причина неизвестна. Теперь код в журнал,
+            // но только на смене кода, иначе он зальёт файл 60 раз в секунду.
+            if (code != lastDrawCode) {
+                lastDrawCode = code;
+                Diag.add("drawArgb код " + code + " tick=" + targetTick
+                        + " " + w + "x" + h);
+            }
             return;
         }
+        lastDrawCode = 0;
         t.bitmap.setPixels(t.pixels, 0, w, 0, 0, w, h);
         SurfaceHolder hh = holder;
         if (hh == null || !hh.getSurface().isValid()) {
@@ -326,12 +347,24 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
         try {
             canvas = hh.lockCanvas();
         } catch (Throwable e) {
+            Diag.add("lockCanvas: " + e.getClass().getSimpleName());
             return;   // поверхность ушла между проверкой и lock
         }
-        if (canvas == null) return;
+        if (canvas == null) {
+            Diag.add("lockCanvas вернул null");
+            return;
+        }
         try {
             canvas.drawBitmap(t.bitmap, 0, 0, paint);
             drawUpdateButton(canvas);
+            // Отметка кадра ОБЯЗАНА быть здесь: без неё сторож считает игру
+            // зависшей, даже когда кадры идут. Именно это и было в логах
+            // телефона — «нет кадра 3208 мс» при работающем цикле.
+            lastFrameAtMs = System.currentTimeMillis();
+            if (!firstFrameLogged) {
+                firstFrameLogged = true;
+                Diag.add("первый кадр показан " + w + "x" + h);
+            }
         } finally {
             try {
                 hh.unlockCanvasAndPost(canvas);

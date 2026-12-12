@@ -109,7 +109,10 @@ public class MainActivity extends Activity {
                 return false;
             }
             File contentDir = unpackContent();
-            if (Native.open(contentDir.getAbsolutePath()) != 0) {
+            int code = Native.open(contentDir.getAbsolutePath());
+            Diag.add("open(" + contentDir.getAbsolutePath() + ") = " + code);
+            if (code != 0) {
+                Diag.add("причина: " + reasonText());
                 return false;
             }
             GameView view = new GameView(this);
@@ -118,6 +121,18 @@ public class MainActivity extends Activity {
         } catch (Throwable e) {
             Log.e(TAG, "game start failed", e);
             return false;
+        }
+    }
+
+    /** Текст причины последнего отказа нативной части. */
+    private String reasonText() {
+        try {
+            byte[] buf = new byte[512];
+            int n = Native.reason(buf);
+            if (n <= 0) return "(причина не указана)";
+            return new String(buf, 0, Math.min(n, buf.length), "UTF-8").trim();
+        } catch (Throwable e) {
+            return "(reason failed: " + e.getClass().getSimpleName() + ")";
         }
     }
 
