@@ -45,9 +45,19 @@ fn effect_rules_match_the_apply_registry() {
     // и не быть отвергнутым как неизвестный.
     for r in EFFECT_RULES {
         let d = dir();
+        // Площадным магиям нужен ещё и radius, а grant_spell — ключ магии.
+        // Без этого загрузчик их законно отвергает, и тест падал бы не из-за
+        // отсутствия обработчика, а из-за неполного образца.
         let effects = match (r.needs_amount, r.needs_factor) {
+            (true, _) if r.kind == "radial_freeze" || r.kind == "drop_mine" || r.kind == "chain_hit" => {
+                format!(r#"{{"kind":"{}","amount":1,"radius":50,"ticks":3}}"#, r.kind)
+            }
             (true, _) => format!(r#"{{"kind":"{}","amount":1}}"#, r.kind),
             (false, true) => format!(r#"{{"kind":"{}","factor":0.5,"ticks":3}}"#, r.kind),
+            (false, false) if r.kind == "grant_spell" => {
+                // Ключ обязан существовать в контенте: загрузчик сверяет ссылку.
+                format!(r#"{{"kind":"grant_spell","spell":"core:s2"}}"#)
+            }
             (false, false) => format!(r#"{{"kind":"{}"}}"#, r.kind),
         };
         fs::write(
@@ -56,7 +66,10 @@ fn effect_rules_match_the_apply_registry() {
                 r#"{{"mod":"core","hero":{{"hp":100,"speed":0}},
                     "enemies":[{{"id":"slime","hp":10,"speed":0}}],
                     "spells":[{{"id":"s","trigger":{{"kind":"interval","every":1}},
-                               "effects":[{effects}]}}],
+                               "effects":[{effects}]}},
+                              {{"id":"s2","dormant":true,
+                               "trigger":{{"kind":"interval","every":1}},
+                               "effects":[{{"kind":"damage","amount":1}}]}}],
                     "waves":[{{"id":"w","spawns":[{{"enemy":"core:slime","count":1}}]}}]}}"#
             ),
         )
@@ -108,6 +121,13 @@ fn missing_amount_is_rejected_only_where_required() {
         )
         .unwrap();
         let got = survivor::load_dir(&d);
+        // grant_spell требует НЕ amount, а ключ магии — это его собственный
+        // контракт, и пустой образец без spell обязан отвергаться. Тест про
+        // amount, поэтому этот вид из проверки исключён явно, а не молча.
+        if r.kind == "grant_spell" {
+            assert!(got.is_err(), "grant_spell обязан требовать поле spell");
+            continue;
+        }
         if r.needs_amount {
             assert!(got.is_err(), "вид {} обязан требовать amount", r.kind);
         } else {

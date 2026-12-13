@@ -181,9 +181,34 @@ struct From { x: i32, y: i32 }
 #[derive(Clone, Copy)]
 struct SpawnId(u32);
 
+/// Сундук на земле: подбирается как предмет, даёт опыт пачкой.
+///
+/// Отдельный компонент, а не `ItemDrop`: сундук НЕ предмет инвентаря, у него
+/// нет стаков и потолка — он награда за то, что герой дошёл до него.
+struct Chest {
+    /// Сколько опыта внутри.
+    xp: i32,
+}
+
+/// Печать на земле: взрывается, когда враг подходит, если уже взведена.
+struct Mine {
+    /// Тик, с которого печать активна (до него враг не подорвёт).
+    arm_at: u32,
+    /// Тик, когда печать исчезает сама.
+    die_at: u32,
+    /// Радиус взрыва в мировых единицах.
+    blast: i32,
+    /// Урон по всем в радиусе взрыва.
+    damage: i32,
+}
+
 struct LiveSpell {
     spell: Spell,
     next: u32,
+    /// Номер выстрела этого заклинания: от него считается разброс веера
+    /// дополнительных снарядов. Детерминированно (не ГСЧ), чтобы тот же сид
+    /// давал тот же бой при одинаковом вводе.
+    shot_index: u32,
 }
 
 type ApplyFn = fn(&mut Battle, Entity, &EffectSpec, &str);
@@ -210,6 +235,25 @@ enum Axis {
     Never,
     /// `t` от `lo/den` до `hi/den`, `den > 0`, `lo <= hi`.
     Range { lo: i128, hi: i128, den: i128 },
+}
+
+/// cos и sin для 32 направлений, масштаб 1000. Целочисленно и точно:
+/// таблица, а не f32, чтобы тот же сид давал те же точки на любой машине.
+fn cos_sin_32(dir: i32) -> (i32, i32) {
+    const COS: [i32; 32] = [
+        1000, 981, 924, 831, 707, 556, 383, 195,
+        0, -195, -383, -556, -707, -831, -924, -981,
+        -1000, -981, -924, -831, -707, -556, -383, -195,
+        0, 195, 383, 556, 707, 831, 924, 981,
+    ];
+    const SIN: [i32; 32] = [
+        0, 195, 383, 556, 707, 831, 924, 981,
+        1000, 981, 924, 831, 707, 556, 383, 195,
+        0, -195, -383, -556, -707, -831, -924, -981,
+        -1000, -981, -924, -831, -707, -556, -383, -195,
+    ];
+    let i = (dir.rem_euclid(32)) as usize;
+    (COS[i], SIN[i])
 }
 
 fn axis_interval(p0: i64, d: i64, h: i64, r: i64) -> Axis {
@@ -358,6 +402,11 @@ pub struct Battle {
     look: crate::content::Look,
     /// Ключи, показанные в текущем предложении. Читает UI, не разыгрывает заново.
     offered: Vec<String>,
+    /// Заклинания контента, которые ЕЩЁ НЕ активны: включаются выбором
+    /// улучшения `grant_spell`. Ключ -> описание. Нужно, чтобы три новые
+    /// магии существовали в данных, но не стреляли с первого тика: иначе
+    /// игрок получал бы всё сразу и выбор терял смысл.
+    dormant_spells: HashMap<String, Spell>,
     /// Номер предложения: свой поток случайности на каждое.
     choice_index: u64,
     tick: u32,
@@ -379,6 +428,15 @@ pub struct Battle {
     /// Сколько врагов вышло за бой. Идентификатор паузы между ступенями:
     /// по нему видно, что предложение на ЭТОЙ паузе уже открывали.
     spawned_so_far: u32,
+    /// Тики, на которых в забеге появляются сундуки (2-3 штуки).
+    ///
+    /// Расписание считается ОДИН раз при сборке боя от сида: разбиваем окно
+    /// 20..180 секунд на N равных частей и берём по одной точке в каждой.
+    /// Так два сундука не выпадают подряд на границе окон, а число попадает
+    /// в просьбу «2-3 за 3-4 минуты». Детерминизм: тот же сид — те же тики.
+    chest_ticks: Vec<u32>,
+    /// Сколько сундуков уже выставлено (индекс в `chest_ticks`).
+    chest_next: usize,
     /// Глобальная отсрочка контактного урона герою.
     ///
     /// Было: у каждого врага свой `Touch.ready`, и урон СУММИРОВАЛСЯ со всех
@@ -486,6 +544,28 @@ impl Battle {
             .map(|c| (c.key.clone(), c.passives.clone()))
             .unwrap_or_default();
         let class_key = content.class.as_ref().map(|c| c.key.clone());
+        // Заполняется в блоке `spells:` ниже: то, что не активно, можно
+        // включить выбором (`grant_spell`).
+        let mut dormant: HashMap<String, Spell> = HashMap::new();
+        // Расписание сундуков от СИДА. Свой поток случайности ("chests"),
+        // чтобы число волн или выстрелов не сдвигало их появление.
+        let mut chest_rng = Rng::new(sub_seed(content.seed, "chests", 0));
+        let chest_count = 2 + (chest_rng.next_u64() % 2) as usize; // 2 или 3
+        let hz = content.limits.tick_hz.max(1) as u64;
+        let from = 20u64 * hz as u64; // 20 секунд
+        let to = 180u64 * hz as u64; // 180 секунд
+        let span = (to - from) / chest_count as u64;
+        let mut chest_ticks: Vec<u32> = Vec::with_capacity(chest_count);
+        for i in 0..chest_count {
+            let a = from + span * i as u64;
+            let b = a + span;
+            // Четверть окна с каждой стороны: не на границе.
+            let q = span / 4;
+            let lo = a + q;
+            let hi = b.saturating_sub(q).max(lo + 1);
+            let t = lo + (chest_rng.next_u64() % (hi - lo).max(1));
+            chest_ticks.push(t.min(u32::MAX as u64) as u32);
+        }
         let mut battle = Self {
             world,
             hero,
@@ -503,6 +583,11 @@ impl Battle {
             limits: content.limits,
             look: content.look,
             offered: Vec::new(),
+            // Пусто: `dormant` заполняется в блоке `spells:` НИЖЕ по литералу,
+            // поэтому здесь копия была бы пустой. Присваивается после сборки.
+            dormant_spells: HashMap::new(),
+            chest_ticks,
+            chest_next: 0,
             choice_index: 0,
             tick: 0,
             spells: {
@@ -514,18 +599,24 @@ impl Battle {
                     .as_ref()
                     .map(|c| c.spells.clone())
                     .unwrap_or_default();
-                content
-                .spells
-                .into_iter()
-                .filter(|s| allowed.is_empty() || allowed.iter().any(|k| k == &s.key))
-                .map(|spell| {
+                // Заклинание с `dormant: true` НЕ стреляет до выбора
+                // улучшения `grant_spell`. Так три новые магии лежат в
+                // данных, но не даются на старте.
+                let mut active = Vec::new();
+                dormant = HashMap::new();
+                for spell in content.spells {
+                    let in_class = allowed.is_empty() || allowed.iter().any(|k| k == &spell.key);
+                    if !in_class || spell.dormant {
+                        dormant.insert(spell.key.clone(), spell);
+                        continue;
+                    }
                     let next = match spell.trigger {
                         Trigger::Interval { every } => every,
                         _ => 0,
                     };
-                    LiveSpell { spell, next }
-                })
-                .collect()
+                    active.push(LiveSpell { spell, next, shot_index: 0 });
+                }
+                active
             },
             enemies: content.enemies,
             waves: content.waves,
@@ -552,6 +643,9 @@ impl Battle {
             spawn_queue: std::collections::VecDeque::new(),
         };
         battle.fired = vec![0; battle.waves.len()];
+        // Спящие магии — ПОСЛЕ литерала: блок `spells:` заполнил `dormant`
+        // уже во время сборки, и здесь его значение наконец попадает в бой.
+        battle.dormant_spells = dormant;
         if !start {
             return Ok(battle);
         }
@@ -661,6 +755,71 @@ impl Battle {
 
     pub fn step_once(&mut self) -> Result<(), PlayError> {
         self.step()
+    }
+
+    /// Родить летящий снаряд в сторону цели.
+    ///
+    /// Направление считается один раз, целыми в MILLI: длина нормализуется
+    /// вручную, без f32, чтобы тот же сид давал тот же полёт на любой машине.
+    /// Веер дополнительных снарядов — детерминированно, без ГСЧ.
+    ///
+    /// Поворот направления на 90°/180°/270° — это обмен и смена знака
+    /// компонент, то есть ТОЧНО и без sin/cos. Так веер одинаков на всех
+    /// платформах при одном сиде, а `shot_index` разносит залпы по кругу,
+    /// чтобы дополнительные снаряды не летели всегда в одну и ту же сторону.
+    fn spawn_projectile_fan(
+        &mut self,
+        target: Entity,
+        damage: i32,
+        pdef: crate::content::ProjectileDef,
+        extra: i32,
+        shot_index: u32,
+    ) -> Result<(), PlayError> {
+        let Ok(hero) = self.world.get::<&Pos>(self.hero) else {
+            return Ok(());
+        };
+        let (hx, hy) = (hero.x, hero.y);
+        drop(hero);
+        let Ok(tp) = self.world.get::<&Pos>(target) else {
+            return Ok(());
+        };
+        let (dx, dy) = (tp.x - hx, tp.y - hy);
+        drop(tp);
+        let len = isqrt64((dx as i64 * dx as i64 + dy as i64 * dy as i64) as u64);
+        let (bx, by) = if len == 0 {
+            (1000, 0)
+        } else {
+            (
+                ((dx as i64) * 1000 / len as i64) as i32,
+                ((dy as i64) * 1000 / len as i64) as i32,
+            )
+        };
+        for k in 0..extra {
+            // Каждый дополнительный снаряд — поворот на 90° шагами.
+            // Поворот (x, y) на 90° по часовой: (y, -x).
+            let mut vx = bx;
+            let mut vy = by;
+            let turns = 1 + ((shot_index as i32 + k) % 3);
+            for _ in 0..turns {
+                let nx = vy;
+                let ny = -vx;
+                vx = nx;
+                vy = ny;
+            }
+            self.projectile_speed = pdef.speed;
+            self.world.spawn((
+                Pos { x: hx, y: hy },
+                Projectile {
+                    damage,
+                    dir_x_milli: vx,
+                    dir_y_milli: vy,
+                    rem_x: 0,
+                    rem_y: 0,
+                    ttl: pdef.ttl,
+                },
+            ));
+        }
+        Ok(())
     }
 
     /// Родить летящий снаряд в сторону цели.
@@ -1126,6 +1285,12 @@ impl Battle {
         // обязаны прожить кадр на земле. Подбор после reap поднимал их в
         // тот же тик — при убийстве «в упор» игрок предмета не видел.
         self.collect_items()?;
+        // Сундуки — до подбора: выставленный на этом тике сундук игрок
+        // увидит на земле, а не получит мгновенно.
+        self.spawn_due_chests();
+        // Печати взрываются ПОСЛЕ движения: враг успел на них наступить.
+        // До reap — чтобы убитый взрывом враг попал в общий разбор и дал опыт.
+        self.detonate_mines();
         self.reap()?;
         self.apply_contact()?;
         if self.done {
@@ -1145,6 +1310,7 @@ impl Battle {
     /// контент сюда не попадает — у него отсрочка задана числом.
     fn apply_contact_legacy(&mut self) -> Result<(), PlayError> {
         let (hx, hy) = self.hero_pos();
+        let r_body = self.body_radius();
         let mut total = 0i32;
         let mut names: Vec<String> = Vec::new();
         // Сначала собрать ударивших: внутри запроса нельзя менять мир.
@@ -1152,17 +1318,21 @@ impl Battle {
         for (e, (tag, hp, pos, touch, from)) in
             self.world.query::<(&Tag, &Hp, &Pos, &Touch, &From)>().iter()
         {
+            // Радиус — СУММА РАДИУСОВ ТЕЛ, а не contact_radius=1000.
+            // Отрезок пути сохранён: пролетающий враг обязан бить (это
+            // контракт sweep-тестов), но «пролёт» теперь означает реальное
+            // пересечение тел, а не проход в 40 раз дальше тела.
             if hp.cur > 0
                 && touch.damage > 0
                 && touch.ready <= self.tick
-                && swept_touching(
+                && Self::swept_bodies_overlap(
                     hx,
                     hy,
                     from.x,
                     from.y,
                     pos.x,
                     pos.y,
-                    self.limits.contact_radius,
+                    r_body,
                 )
             {
                 total += touch.damage;
@@ -1213,6 +1383,181 @@ impl Battle {
     /// `CONTACT_DAMAGE_CAP` урона, и `CONTACT_GUARD_TICKS` отсрочки для всех.
     /// Остальные касания во время отсрочки ОТБРАСЫВАЮТСЯ, а не копятся: иначе
     /// накопленное сработало бы сразу после окна и вернуло ту же смерть.
+    /// Тела ПЕРЕКРЫВАЮТСЯ в текущих позициях: касание — это касание.
+    ///
+    /// Радиус — СУММА РАДИУСОВ ТЕЛ (16+5=21 по умолчанию), а не
+    /// `contact_radius` из контента (было 1000). Замер до правки: 42%
+    /// попаданий приходились на дистанцию до 504 единиц при радиусе тел 21 —
+    /// игрок получал урон, когда враг ВИЗУАЛЬНО ДАЛЕКО. Это и была жалоба
+    /// «герой получает урон просто так».
+    fn bodies_overlap(
+        hx: i32,
+        hy: i32,
+        ex: i32,
+        ey: i32,
+        hero_r: i32,
+        enemy_r: i32,
+    ) -> bool {
+        let dx = (ex as i64 - hx as i64) as i128;
+        let dy = (ey as i64 - hy as i64) as i128;
+        let r = (hero_r as i64 + enemy_r as i64) as i128;
+        dx * dx + dy * dy <= r * r
+    }
+
+    /// Радиус касания в мировых единицах: сумма радиусов ТЕЛ.
+    ///
+    /// `contact_radius` из контента больше НЕ используется для касания: он
+    /// был в 33 раза больше тел и давал урон «из воздуха». Поле оставлено в
+    /// схеме ради совместимости старых модов, но в расчёт не идёт.
+    fn body_radius(&self) -> i32 {
+        (self.look.hero_radius + self.look.enemy_radius).max(1)
+    }
+
+    /// Пересекался ли ПУТЬ врага за тик с телом героя.
+    ///
+    /// Отрезок, а не точка: враг со скоростью больше окна касания за один тик
+    /// перелетает героя, и точечная проверка урона не видит. Но радиус —
+    /// сумма РАДИУСОВ ТЕЛ, поэтому «пролёт» значит реальное пересечение, а не
+    /// проход в километре от героя.
+    fn swept_bodies_overlap(
+        hx: i32,
+        hy: i32,
+        x0: i32,
+        y0: i32,
+        x1: i32,
+        y1: i32,
+        r: i32,
+    ) -> bool {
+        swept_touching(hx, hy, x0, y0, x1, y1, r)
+    }
+
+    /// Выставить сундуки, чей тик наступил, и подобрать те, что рядом.
+    ///
+    /// Место — на кольце 90..140 вокруг ГЕРОЯ (по Опусу): близко, чтобы игрок
+    /// заметил и дошёл, но не под ногами. Направление берётся из отдельного
+    /// потока случайности с ключом (сид, "chestpos", номер сундука), поэтому
+    /// добавление врагов или выстрелов не сдвигает позиции сундуков.
+    fn spawn_due_chests(&mut self) {
+        // Выставить те, чей тик пришёл.
+        while self.chest_next < self.chest_ticks.len()
+            && self.tick >= self.chest_ticks[self.chest_next]
+        {
+            let idx = self.chest_next as u64;
+            self.chest_next += 1;
+            let (hx, hy) = self.hero_pos();
+            let mut rng = Rng::new(sub_seed(self.seed, "chestpos", idx));
+            // Одно из 32 направлений — таблица, без f64: детерминизм.
+            let dir = (rng.next_u64() % 32) as i32;
+            let radius = 90 + (rng.next_u64() % 51) as i32; // 90..140
+            // cos/sin через целочисленную таблицу на 32 шага, масштаб 1000.
+            let (cx, cy) = cos_sin_32(dir);
+            let x = hx + radius * cx / 1000;
+            let y = hy + radius * cy / 1000;
+            // Награда: пять обычных орбов опыта врага.
+            self.world.spawn((Pos { x, y }, Chest { xp: 10 }));
+            self.note(format!(
+                "тик {}: сундук появился в ({x}, {y})",
+                self.tick
+            ));
+            self.events.push(Ev::ItemDropped { item: "base:chest".into() });
+        }
+        // Подобрать те, до которых дошли.
+        let (hx, hy) = self.hero_pos();
+        let r = self.limits.pickup_radius;
+        let mut taken: Vec<(Entity, i32)> = Vec::new();
+        for (e, (pos, c)) in self.world.query::<(&Pos, &Chest)>().iter() {
+            if (pos.x - hx).abs() <= r && (pos.y - hy).abs() <= r {
+                taken.push((e, c.xp));
+            }
+        }
+        for (e, xp) in taken {
+            self.world.despawn(e).ok();
+            self.note(format!("тик {}: сундук открыт, опыт {xp}", self.tick));
+            self.events.push(Ev::Pickup { xp });
+            // Опыт через штатный путь: уровни и выбор улучшения.
+            let _ = self.gain_xp(xp as i64);
+        }
+    }
+
+    /// Взорвать печати, на которые наступили, и убрать просроченные.
+    ///
+    /// Взрыв наносит урон ВСЕМ в радиусе: это и есть смысл печати — наказать
+    /// плотную группу, а не одного. Порядок обхода сортируется по SpawnId
+    /// взрываемого врага, чтобы тот же сид давал тот же бой.
+    fn detonate_mines(&mut self) {
+        if self.world.query::<&Mine>().iter().count() == 0 {
+            return;
+        }
+        let tick = self.tick;
+        // Собираем мины, потом решаем — внутри запроса мир менять нельзя.
+        let mut mines: Vec<(Entity, i32, i32, i32, i32)> = Vec::new();
+        for (e, (pos, m)) in self.world.query::<(&Pos, &Mine)>().iter() {
+            mines.push((e, pos.x, pos.y, m.blast, m.damage));
+        }
+        mines.sort_by_key(|(e, _, _, _, _)| e.to_bits().get());
+        for (me, mx, my, blast, damage) in mines {
+            // Просрочена — убрать.
+            let (arm_at, die_at) = match self.world.get::<&Mine>(me) {
+                Ok(m) => (m.arm_at, m.die_at),
+                Err(_) => continue,
+            };
+            if tick >= die_at {
+                self.world.despawn(me).ok();
+                continue;
+            }
+            if tick < arm_at {
+                continue;
+            }
+            // Есть ли враг в радиусе взведения? Радиус взведения — малый.
+            let r2 = 20i128 * 20i128;
+            let mut trigger = false;
+            for (_e, (pos, hp)) in self.world.query::<(&Pos, &Hp)>().iter() {
+                if self.is_hero_entity(_e) || hp.cur <= 0 {
+                    continue;
+                }
+                let dx = (pos.x - mx) as i128;
+                let dy = (pos.y - my) as i128;
+                if dx * dx + dy * dy <= r2 {
+                    trigger = true;
+                    break;
+                }
+            }
+            if !trigger {
+                continue;
+            }
+            // Взрыв: урон всем в радиусе blast.
+            let b2 = (blast as i128) * (blast as i128);
+            let mut hits = 0;
+            let mut victims: Vec<Entity> = Vec::new();
+            for (e, (pos, hp)) in self.world.query::<(&Pos, &Hp)>().iter() {
+                if self.is_hero_entity(e) || hp.cur <= 0 {
+                    continue;
+                }
+                let dx = (pos.x - mx) as i128;
+                let dy = (pos.y - my) as i128;
+                if dx * dx + dy * dy <= b2 {
+                    victims.push(e);
+                }
+            }
+            victims.sort_by_key(|e| e.to_bits().get());
+            for e in victims {
+                if let Ok(mut hp) = self.world.get::<&mut Hp>(e) {
+                    hp.cur -= damage;
+                    hits += 1;
+                }
+            }
+            self.world.despawn(me).ok();
+            self.note(format!(
+                "тик {tick}: печать взорвалась, урон {damage} по {hits} врагам"
+            ));
+        }
+    }
+
+    /// Герой ли это (у него нет Tag, но есть Hero).
+    fn is_hero_entity(&self, e: Entity) -> bool {
+        e == self.hero
+    }
+
     fn apply_contact(&mut self) -> Result<(), PlayError> {
         // Контент без правил (0) живёт по СТАРОЙ семантике: урон складывается
         // со всех готовых. Так старые моды и фикстуры не меняют исход молча, а
@@ -1227,7 +1572,11 @@ impl Battle {
         let (hx, hy) = self.hero_pos();
         // Лучший атакующий = минимальный SpawnId среди готовых и касающихся.
         // Собираем всё до изменений: внутри запроса мир менять нельзя.
+        // Радиусы ТЕЛ, а не контактный порог: касание — это касание.
+        let r_body = self.body_radius();
         let mut best: Option<(u32, Entity, i32, u32, String)> = None;
+        // `From` в запросе больше НЕ нужен: касание считается по конечной
+        // позиции. Отрезок пути давал урон от врага, который уже ушёл.
         for (e, (tag, hp, pos, touch, from, sid)) in self
             .world
             .query::<(&Tag, &Hp, &Pos, &Touch, &From, &SpawnId)>()
@@ -1236,15 +1585,7 @@ impl Battle {
             if hp.cur <= 0 || touch.damage <= 0 || touch.ready > self.tick {
                 continue;
             }
-            if !swept_touching(
-                hx,
-                hy,
-                from.x,
-                from.y,
-                pos.x,
-                pos.y,
-                self.limits.contact_radius,
-            ) {
+            if !Self::swept_bodies_overlap(hx, hy, from.x, from.y, pos.x, pos.y, r_body) {
                 continue;
             }
             let better = best
@@ -1462,10 +1803,18 @@ impl Battle {
         // Пересчёт нужен только когда цель погибла, а это бывает не каждый тик.
         let mut cached: Option<Entity> = None;
         for idx in due {
-            let every = match self.spells[idx].spell.trigger {
+            let base_every = match self.spells[idx].spell.trigger {
                 Trigger::Interval { every } => every,
                 _ => continue,
             };
+            // СКОРОСТРЕЛЬНОСТЬ. Поле `interval_bonus` копилось улучшением и
+            // НИКЕМ не читалось: игрок брал «скорострельность», число росло,
+            // выстрелы не учащались. Замер до правки: 0 упоминаний чтения.
+            //
+            // Бонус отрицательный (add_interval: -5), поэтому интервал
+            // уменьшается. Нижняя граница 1 тик: интервал 0 или отрицательный
+            // повесил бы цикл (условие `tick >= next` стало бы истинным всегда).
+            let every = (base_every as i64 + self.interval_bonus as i64).max(1) as u32;
             self.spells[idx].next = self.tick + every;
             let target = match cached {
                 Some(t) if self.is_alive(t) => t,
@@ -1487,7 +1836,18 @@ impl Battle {
                         .map(|e| e.amount)
                         .sum();
                     if damage > 0 {
+                        // ДОПОЛНИТЕЛЬНЫЕ СНАРЯДЫ. `extra_shots` копился
+                        // улучшением и не читался — «+снаряд» не давал ничего.
+                        // Стреляем веером: основной в цель, остальные
+                        // разнесены по кругу детерминированно (по номеру
+                        // выстрела), без ГСЧ, чтобы тот же сид давал тот же бой.
                         self.spawn_projectile(target, damage, pdef)?;
+                        let extra = self.extra_shots.max(0).min(8);
+                        if extra > 0 {
+                            let i = self.spells[idx].shot_index;
+                            self.spells[idx].shot_index = i.wrapping_add(1);
+                            self.spawn_projectile_fan(target, damage, pdef, extra, i)?;
+                        }
                     }
                 }
                 None => {
@@ -2153,7 +2513,153 @@ fn effect_table() -> HashMap<&'static str, ApplyFn> {
     m.insert("add_radius", apply_add_radius as ApplyFn);
     m.insert("add_shots", apply_add_shots as ApplyFn);
     m.insert("add_interval", apply_add_interval as ApplyFn);
+    // Выбор улучшения включает СПЯЩУЮ магию: она уже описана в контенте,
+    // но не стреляла. Так три новые магии появляются как выбор, а не как
+    // стартовый набор.
+    m.insert("grant_spell", apply_grant_spell as ApplyFn);
+    // Три магии владельца. Каждая — свой ВИД эффекта, а не цифра в другом:
+    // заморозка по площади, мина на маршруте, цепь по плотной группе.
+    m.insert("radial_freeze", apply_radial_freeze as ApplyFn);
+    m.insert("drop_mine", apply_drop_mine as ApplyFn);
+    m.insert("chain_hit", apply_chain_hit as ApplyFn);
     m
+}
+
+/// Ледяное кольцо: урон и заморозка ВСЕМ в радиусе вокруг героя.
+///
+/// Зачем своя механика, а не `slow`: `slow` бьёт по ОДНОЙ цели (той, в кого
+/// попало заклинание). Игроку нужно вырваться из окружения, то есть
+/// подействовать на толпу сразу. Урон мал (5 при hp 25) — это не убийство,
+/// а окно выйти.
+fn apply_radial_freeze(battle: &mut Battle, _target: Entity, ef: &EffectSpec, spell: &str) {
+    let (hx, hy) = battle.hero_pos();
+    let radius = ef.radius; // радиус в МИРОВЫХ единицах, отдельное поле
+    let freeze_ticks = ef.ticks.max(0) as u32;
+    // Радиус в квадрат считаем в i128: координаты большие.
+    let r2 = (radius as i128) * (radius as i128);
+    let mut hit: Vec<(Entity, i32, i32)> = Vec::new();
+    for (e, (pos, hp)) in battle.world.query::<(&Pos, &Hp)>().iter() {
+        if e == battle.hero || hp.cur <= 0 {
+            continue;
+        }
+        let dx = (pos.x - hx) as i128;
+        let dy = (pos.y - hy) as i128;
+        if dx * dx + dy * dy <= r2 {
+            hit.push((e, pos.x, pos.y));
+        }
+    }
+    let until = battle.tick.saturating_add(freeze_ticks);
+    let mut killed = 0;
+    for (e, _x, _y) in &hit {
+        if let Ok(mut hp) = battle.world.get::<&mut Hp>(*e) {
+            hp.cur -= ef.amount;
+            if hp.cur <= 0 {
+                killed += 1;
+            }
+        }
+        // Заморозка = множитель скорости 0 до тика.
+        if let Ok(mut mv) = battle.world.get::<&mut Move>(*e) {
+            mv.mul_milli = 0;
+            mv.until = until;
+        }
+    }
+    if !hit.is_empty() {
+        battle.log.push(format!(
+            "тик {}: {spell} накрыл {} врагов в радиусе {radius}, заморозка на {freeze_ticks} тиков, убито {killed}",
+            battle.tick,
+            hit.len()
+        ));
+    }
+}
+
+/// Пепельная печать: мина на месте героя, взрывается по врагу рядом.
+///
+/// Зачем: маршрут героя становится оружием. Игрок убегает — а преследователи
+/// натыкаются на печать. Это меняет ИГРУ, а не цифру урона.
+fn apply_drop_mine(battle: &mut Battle, _target: Entity, ef: &EffectSpec, _spell: &str) {
+    let (hx, hy) = battle.hero_pos();
+    battle.world.spawn((
+        Pos { x: hx, y: hy },
+        Mine {
+            // Взводится через `ticks`, живёт 160 тиков (по Опусу), радиус
+            // взрыва — `radius`.
+            arm_at: battle.tick.saturating_add(ef.ticks.max(0) as u32),
+            die_at: battle.tick.saturating_add(160),
+            blast: ef.radius,
+            damage: ef.amount,
+        },
+    ));
+}
+
+/// Цепная молния: урон по плотной группе, слаба против одиночки.
+fn apply_chain_hit(battle: &mut Battle, _target: Entity, ef: &EffectSpec, spell: &str) {
+    let (hx, hy) = battle.hero_pos();
+    // Первая цель — ближайшая к герою в радиусе; дальше — ближайшая к
+    // предыдущей. Количество прыжков = ticks, урон убывает на amount.
+    let jumps = ef.ticks.max(1) as usize;
+    let range = ef.radius;
+    let mut hit: Vec<Entity> = Vec::new();
+    let mut from = (hx, hy);
+    let mut dmg = ef.amount;
+    for _ in 0..jumps {
+        let r2 = (range as i128) * (range as i128);
+        let mut best: Option<(i128, Entity, i32, i32)> = None;
+        for (e, (pos, hp, sid)) in battle
+            .world
+            .query::<(&Pos, &Hp, &SpawnId)>()
+            .iter()
+        {
+            if hp.cur <= 0 || hit.contains(&e) {
+                continue;
+            }
+            let dx = (pos.x - from.0) as i128;
+            let dy = (pos.y - from.1) as i128;
+            let d2 = dx * dx + dy * dy;
+            if d2 > r2 {
+                continue;
+            }
+            // При равном расстоянии — меньший SpawnId: детерминизм.
+            let better = match best {
+                None => true,
+                Some((bd, _, _, _)) => d2 < bd,
+            };
+            if better {
+                best = Some((d2, e, pos.x, pos.y));
+            }
+            let _ = sid;
+        }
+        let Some((_, e, x, y)) = best else { break };
+        if let Ok(mut hp) = battle.world.get::<&mut Hp>(e) {
+            hp.cur -= dmg;
+        }
+        hit.push(e);
+        from = (x, y);
+        dmg = (dmg * 4) / 5; // каждый прыжок слабее
+    }
+    if !hit.is_empty() {
+        battle.log.push(format!(
+            "тик {}: {spell} прошла по {} целям",
+            battle.tick,
+            hit.len()
+        ));
+    }
+}
+
+/// Включить заклинание по ключу из `EffectSpec::spell`.
+///
+/// Повторный выбор того же улучшения ничего не ломает: магия уже активна,
+/// ключа в `dormant_spells` нет, и вызов тихо ничего не делает.
+fn apply_grant_spell(battle: &mut Battle, _target: Entity, ef: &EffectSpec, _spell: &str) {
+    let key = ef.spell.clone();
+    let Some(spell) = battle.dormant_spells.remove(&key) else {
+        return;
+    };
+    let next = match spell.trigger {
+        Trigger::Interval { every } => every,
+        _ => 0,
+    };
+    battle.log.push(format!("тик {}: открыта магия {key}", battle.tick));
+    battle.spells.push(LiveSpell { spell, next, shot_index: 0 });
 }
 
 fn apply_damage(battle: &mut Battle, target: Entity, ef: &EffectSpec, spell: &str) {

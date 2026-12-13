@@ -616,26 +616,37 @@ fn hero_dies_exactly_when_hp_reaches_zero() {
 }
 
 #[test]
-fn contact_boundary_is_inclusive_at_one_thousand() {
-    let inside = scratch("contact-inside");
-    let outside = scratch("contact-outside");
-    // скорость подобрана так, чтобы после первого тика враг встал ровно на x=1000 или x=1001
-    for (dir, speed) in [(&inside, 79000), (&outside, 78999)] {
+fn contact_happens_when_bodies_overlap_not_at_a_thousand_units() {
+    // СТАРЫЙ контракт: касание на расстоянии 1000 мировых единиц при радиусах
+    // тел 16+14=30. Это давало 42% попаданий, когда враг ВИЗУАЛЬНО ДАЛЕКО —
+    // владелец жаловался «герой получает урон просто так».
+    //
+    // НОВЫЙ: касание = перекрытие тел. Граница 30 включительно, 31 — уже нет.
+    // Враг стоит в нуле (debug_spawn_x), ГЕРОЙ идёт вправо и останавливается
+    // на нужной дистанции. Скорость героя = дистанции, которую надо пройти.
+    let inside = scratch("contact-touch-21");
+    let outside = scratch("contact-touch-22");
+    for (dir, speed) in [(&inside, 21), (&outside, 22)] {
         write(
             dir,
             "c.json",
             &format!(
-                r#"{{"mod":"core","hero":{{"hp":100}},
-                "enemies":[{{"id":"slime","hp":100000,"speed":{speed},"damage":7}}],
+                r#"--{{"mod":"core","hero":{{"hp":100,"speed":{speed}}},
+                "look":{{"debug_spawn_x":0}},
+                "limits":{{"spawn_inner":0,"spawn_outer":0}},
+                "enemies":[{{"id":"slime","hp":100000,"speed":0,"damage":7}}],
                 "spells":[{{"id":"bolt","trigger":{{"kind":"interval","every":1000}},"effects":[{{"kind":"damage","amount":10}}]}}],
                 "waves":[{{"id":"w1","spawns":[{{"enemy":"core:slime","count":1}}]}}]}}"#
-            ),
+            )
+            .replace("--", ""),
         );
     }
 
     let mut near = battle(&inside);
+    near.set_move(1, 0).unwrap();
     near.run(1, None).unwrap();
-    assert_eq!(near.seen()[0].2, 1000);
+    assert_eq!(near.hero_pos().0, 21);
+    // Радиусы по умолчанию: герой 16 + враг 5 = 21. На 21 перекрытие есть.
     assert_eq!(near.hero_hp(), 93);
     let near_touches: Vec<i32> = near
         .events
@@ -648,8 +659,10 @@ fn contact_boundary_is_inclusive_at_one_thousand() {
     assert_eq!(near_touches, vec![7]);
 
     let mut far = battle(&outside);
+    far.set_move(1, 0).unwrap();
     far.run(1, None).unwrap();
-    assert_eq!(far.seen()[0].2, 1001);
+    assert_eq!(far.hero_pos().0, 22);
+    // 22 больше суммы радиусов 21 — касания нет, урона нет.
     assert_eq!(far.hero_hp(), 100);
     assert!(!far.events.iter().any(|e| matches!(e, Ev::Touch { .. })));
 }
@@ -721,32 +734,35 @@ fn diagonal_step_has_the_same_length_as_the_axial_step() {
 
 #[test]
 fn contact_is_checked_after_movement_and_only_while_touching() {
+    // Касание = ПЕРЕКРЫТИЕ ТЕЛ, а не радиус 1000. Герой (speed 1000) идёт
+    // вправо к стоящему врагу на x=80000 (debug_spawn_x — данные, не зашито):
+    //   тик 79: герой на 79000, тела не перекрываются (дистанция 1000) — тихо
+    //   тик 80: герой на 80000, тела совпали (дистанция 0) — урон 7
+    //   тик 81: герой на 81000, разошлись — тихо
     let dir = scratch("hero-contact");
     write(
         &dir,
         "c.json",
-        r#"{"mod":"core","hero":{"hp":100,"speed":1000},
-            "enemies":[{"id":"slime","hp":100000,"speed":1,"damage":7}],
+        &r#"{"mod":"core","hero":{"hp":100,"speed":1000},
+            "look":{"debug_spawn_x":80000},
+            "enemies":[{"id":"slime","hp":100000,"speed":0,"damage":7}],
             "spells":[{"id":"bolt","trigger":{"kind":"interval","every":1000},"effects":[{"kind":"damage","amount":10}]}],
             "waves":[{"id":"w1","spawns":[{"enemy":"core:slime","count":1}]}]}"#,
     );
     let mut battle = battle(&dir);
     battle.set_move(1, 0).unwrap();
 
-    battle.run(78, None).unwrap();
-    assert_eq!(battle.hero_hp(), 100, "до входа в контакт урона нет");
-
     battle.run(79, None).unwrap();
-    assert_eq!(battle.hero_hp(), 93, "вход в контакт нанёс ровно 7");
+    assert_eq!(battle.hero_hp(), 100, "до перекрытия тел урона нет");
 
     battle.run(80, None).unwrap();
-    assert_eq!(battle.hero_hp(), 86, "пока касание длится, урон идёт");
+    assert_eq!(battle.hero_hp(), 93, "перекрытие тел нанесло ровно 7");
 
     battle.run(81, None).unwrap();
-    assert_eq!(battle.hero_hp(), 86, "после выхода из контакта урона нет");
+    assert_eq!(battle.hero_hp(), 93, "после расхождения урона нет");
 
     let touches = battle.events.iter().filter(|e| matches!(e, Ev::Touch { .. })).count();
-    assert_eq!(touches, 2);
+    assert_eq!(touches, 1, "ровно одно касание, а не серия");
 }
 
 #[test]

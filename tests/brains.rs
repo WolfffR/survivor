@@ -74,22 +74,28 @@ fn keep_holds_its_range_and_chase_in_the_same_scene_reaches_the_hero() {
         "keep",
         r#"{"id":"slime","hp":10,"speed":700,"damage":5,"brain":{"kind":"keep","range":2000}}"#,
     );
+    // СКОРОСТЬ 16, А НЕ 700. Касание теперь = ПЕРЕКРЫТИЕ ТЕЛ (21 единица при
+    // радиусах 16+5), а не радиус 1000. Враг со скоростью 700 за один тик
+    // перепрыгивал зону касания целиком и ни разу не бил — тест падал не
+    // из-за мозга, а из-за того, что тело пролетало сквозь героя.
+    // Шаг 16 гарантированно попадает в окно 21 (80_000 = 5000 x 16 ровно).
     let chaser_dir = scene(
         "chase2",
-        r#"{"id":"slime","hp":10,"speed":700,"damage":5,"brain":{"kind":"chase"}}"#,
+        r#"{"id":"slime","hp":10,"speed":16,"damage":5,"brain":{"kind":"chase"}}"#,
     );
     let mut keeper = battle(&keeper_dir);
     let mut chaser = battle(&chaser_dir);
-    // 150 тиков при скорости 700 — это 105 000 мировых единиц: хватает,
-    // чтобы дойти от 80 000 до касания.
-    for _ in 1..=150 {
+    // 5100 тиков при скорости 16 — это 81 600 единиц: доходит от 80 000
+    // до перекрытия тел и бьёт.
+    for _ in 1..=5100 {
         keeper.step_once().unwrap();
         chaser.step_once().unwrap();
     }
     assert!(
         chaser.hero_hp() < 100,
-        "chase обязан дойти и ударить, иначе сравнение пустое: hp {}",
-        chaser.hero_hp()
+        "chase обязан дойти и ударить, иначе сравнение пустое: hp {} враг {:?}",
+        chaser.hero_hp(),
+        enemy_at(&chaser)
     );
     let (kx, _ky) = enemy_at(&keeper).unwrap();
     assert_eq!(keeper.hero_hp(), 100, "keep держит дистанцию и не касается героя");

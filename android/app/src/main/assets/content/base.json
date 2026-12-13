@@ -25,6 +25,54 @@
         "speed": 12,
         "ttl": 80
       }
+    },
+    {
+      "id": "frost_ring",
+      "dormant": true,
+      "trigger": {
+        "kind": "interval",
+        "every": 96
+      },
+      "effects": [
+        {
+          "kind": "radial_freeze",
+          "amount": 5,
+          "radius": 85,
+          "ticks": 18
+        }
+      ]
+    },
+    {
+      "id": "ash_seal",
+      "dormant": true,
+      "trigger": {
+        "kind": "interval",
+        "every": 64
+      },
+      "effects": [
+        {
+          "kind": "drop_mine",
+          "amount": 25,
+          "radius": 54,
+          "ticks": 8
+        }
+      ]
+    },
+    {
+      "id": "fork_lightning",
+      "dormant": true,
+      "trigger": {
+        "kind": "interval",
+        "every": 48
+      },
+      "effects": [
+        {
+          "kind": "chain_hit",
+          "amount": 15,
+          "radius": 150,
+          "ticks": 3
+        }
+      ]
     }
   ],
   "enemies": [
@@ -111,15 +159,6 @@
       ]
     },
     {
-      "id": "swift",
-      "effects": [
-        {
-          "kind": "add_speed",
-          "amount": 400
-        }
-      ]
-    },
-    {
       "id": "wide",
       "effects": [
         {
@@ -158,11 +197,41 @@
           "amount": 10
         }
       ]
+    },
+    {
+      "id": "magic_frost",
+      "name": "Ледяное кольцо",
+      "effects": [
+        {
+          "kind": "grant_spell",
+          "spell": "base:frost_ring"
+        }
+      ]
+    },
+    {
+      "id": "magic_ash",
+      "name": "Пепельная печать",
+      "effects": [
+        {
+          "kind": "grant_spell",
+          "spell": "base:ash_seal"
+        }
+      ]
+    },
+    {
+      "id": "magic_chain",
+      "name": "Цепная молния",
+      "effects": [
+        {
+          "kind": "grant_spell",
+          "spell": "base:fork_lightning"
+        }
+      ]
     }
   ],
   "hero": {
     "hp": 250,
-    "speed": 8
+    "speed": 4
   },
   "look": {
     "bg": [
@@ -192,9 +261,35 @@
       124
     ],
     "hero_radius": 16,
-    "enemy_radius": 14,
+    "enemy_radius": 21,
     "shot_radius": 8,
-    "debug_spawn_x": 0
+    "debug_spawn_x": 0,
+    "enemy_sprite": [
+      "...**..............**...",
+      "...**..............**...",
+      "...****..........****...",
+      "...****..........****...",
+      "....*****......*****....",
+      "....*****......*****....",
+      ".....**************.....",
+      ".....**************.....",
+      "...******************...",
+      "...******************...",
+      "..***....******....***..",
+      "..***....******....***..",
+      "...******************...",
+      "...******************...",
+      "....****************....",
+      "....****************....",
+      "..********************..",
+      "..********************..",
+      "..****..********..****..",
+      "..****..********..****..",
+      ".****....******....****.",
+      ".****....******....****.",
+      "***.......****.......***",
+      "***.......****.......***"
+    ]
   },
   "limits": {
     "camera_zoom": 1.0,
@@ -203,7 +298,7 @@
     "spawn_inner": 500,
     "spawn_outer": 700,
     "contact_damage_cap": 2,
-    "contact_guard_ticks": 60
+    "contact_guard_ticks": 90
   },
   "levels": [
     {
@@ -289,16 +384,6 @@
       ]
     },
     {
-      "id": "feather",
-      "max_stacks": 8,
-      "effects": [
-        {
-          "kind": "add_speed",
-          "amount": 1
-        }
-      ]
-    },
-    {
       "id": "eye",
       "max_stacks": 3,
       "effects": [
@@ -320,10 +405,6 @@
         {
           "item": "base:heart",
           "weight": 30
-        },
-        {
-          "item": "base:feather",
-          "weight": 22
         },
         {
           "item": "base:eye",

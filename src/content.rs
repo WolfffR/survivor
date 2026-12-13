@@ -18,6 +18,10 @@ pub const EFFECT_KINDS: &[&str] = &[
     "add_radius",
     "add_shots",
     "add_interval",
+    "grant_spell",
+    "radial_freeze",
+    "drop_mine",
+    "chain_hit",
 ];
 pub const DEFAULT_HERO_HP: i32 = 100;
 
@@ -120,6 +124,14 @@ pub const EFFECT_RULES: &[EffectRule] = &[
     EffectRule { kind: "add_radius", needs_amount: true, needs_factor: false },
     EffectRule { kind: "add_shots", needs_amount: true, needs_factor: false },
     EffectRule { kind: "add_interval", needs_amount: true, needs_factor: false },
+    // Выбор, включающий спящую магию: нужен только ключ (`spell`).
+    EffectRule { kind: "grant_spell", needs_amount: false, needs_factor: false },
+    // Три магии владельца. Радиус приходит в `factor`, число тиков — в
+    // `ticks`, урон — в `amount`; правило требует и урон, и радиус.
+    // Площадным магиям нужен УРОН и РАДИУС; factor (доля 0..1) им не нужен.
+    EffectRule { kind: "radial_freeze", needs_amount: true, needs_factor: false },
+    EffectRule { kind: "drop_mine", needs_amount: true, needs_factor: false },
+    EffectRule { kind: "chain_hit", needs_amount: true, needs_factor: false },
 ];
 
 /// Правило по имени вида, либо None, если вид неизвестен.
@@ -160,6 +172,18 @@ pub struct EffectSpec {
     pub amount: i32,
     pub factor_milli: i32,
     pub ticks: i32,
+    /// Радиус в МИРОВЫХ единицах для площадных магий (`radial_freeze`,
+    /// `drop_mine`, `chain_hit`). Отдельное поле от `factor`: `factor` — это
+    /// доля 0..1 (множитель скорости), а радиус измеряется в единицах мира,
+    /// и складывать их в одно поле значило бы путать два разных смысла.
+    pub radius: i32,
+    /// Ключ заклинания для `kind: "grant_spell"`. Пусто у остальных видов.
+    ///
+    /// Нужно, чтобы выбор улучшения мог ВКЛЮЧИТЬ новую магию: заклинания
+    /// описаны в контенте, но до выбора не стреляют. Без строкового поля
+    /// пришлось бы кодировать ключ в имени вида эффекта — это ломало бы
+    /// реестр `effect_table`, где имена фиксированы.
+    pub spell: String,
 }
 
 impl EffectSpec {
@@ -212,6 +236,10 @@ pub struct Spell {
     /// Летящий снаряд вместо мгновенного попадания. Нет поля — прежнее
     /// поведение (урон в тот же тик), чтобы старые фикстуры не трогать.
     pub projectile: Option<ProjectileDef>,
+    /// Магия СПИТ до выбора: не стреляет, пока её не включит улучшение
+    /// `grant_spell`. Так новые магии живут в данных, но не даются на старте —
+    /// иначе выбор улучшения обесценился бы.
+    pub dormant: bool,
 }
 
 /// Параметры полёта. Скорость — в единицах ЗА ТИК (1 единица = 1 пиксель
@@ -1115,6 +1143,16 @@ fn parse_one_effect(ef: &Value, file: &str, key: &str, i: usize) -> Result<Effec
     } else {
         1000
     };
+    // Радиус площадных магий — в мировых единицах, не доля.
+    let radius = if let Some(v) = ef.get("radius") {
+        let n = v.as_i64().ok_or_else(|| err(file, key, "radius не число"))?;
+        if !(1..=200_000).contains(&n) {
+            return Err(err(file, key, "radius вне 1..200000"));
+        }
+        n as i32
+    } else {
+        0
+    };
     if rule.needs_factor && (ticks <= 0 || factor_milli <= 0) {
         return Err(err(
             file,
@@ -1125,11 +1163,22 @@ fn parse_one_effect(ef: &Value, file: &str, key: &str, i: usize) -> Result<Effec
     if rule.needs_amount && amount == 0 {
         return Err(err(file, key, format!("{kind} требует amount")));
     }
+    // Ключ включаемой магии — у `grant_spell`; у остальных видов пусто.
+    let spell = ef
+        .get("spell")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if kind == "grant_spell" && spell.is_empty() {
+        return Err(err(file, key, "grant_spell требует поле spell"));
+    }
     Ok(EffectSpec {
         kind,
         amount,
         factor_milli,
         ticks,
+        radius,
+        spell,
     })
 }
 
@@ -1267,6 +1316,8 @@ fn parse_spell(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<S
         trigger: parse_trigger(item, file, &key)?,
         effects: parse_effects(item, file, &key)?,
         projectile: parse_projectile(item, file, &key)?,
+        // Нет поля — магия активна сразу (прежнее поведение всех модов).
+        dormant: item.get("dormant").and_then(|v| v.as_bool()).unwrap_or(false),
         file: file.to_string(),
         key,
     })

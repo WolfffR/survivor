@@ -398,29 +398,43 @@ pub fn rgb565_of(c: [u8; 3]) -> u16 {
 /// проходом: 2.4 млн пикселей на каждый кадр лишней работы.
 #[inline]
 fn hline565(buf: &mut [u16], stride: usize, w: usize, y: i32, x0: i32, x1: i32, c: u16) {
-    if y < 0 || x1 < x0 {
+    // ВСЕ проверки в ЗНАКОВОМ виде, до приведения к usize.
+    //
+    // Здесь был баг «моделька растягивается на весь экран»: `x1 as usize` при
+    // ОТРИЦАТЕЛЬНОМ x1 даёт огромное число (дополнение до двух), `.min(w-1)`
+    // превращает его в правый край, и враг, целиком стоящий слева за кадром,
+    // заливал ВСЮ строку цветом. То же с y ниже. Приведение к usize допустимо
+    // только после проверки, что значение неотрицательно.
+    if y < 0 || x1 < 0 || x1 < x0 {
         return;
     }
     let y = y as usize;
-    if stride == 0 || (y + 1) * stride > buf.len() + stride {
+    if stride < w {
         return;
     }
+    if x0 >= w as i32 {
+        return;
+    }
+    let base = match y.checked_mul(stride) {
+        Some(b) => b,
+        None => return,
+    };
     let lo = x0.max(0) as usize;
-    if lo >= w {
-        return;
-    }
     let hi = (x1 as usize).min(w - 1);
     if hi < lo {
         return;
     }
-    let base = y * stride;
-    if base + hi >= buf.len() {
+    let end = match base.checked_add(hi) {
+        Some(e) => e,
+        None => return,
+    };
+    if end >= buf.len() {
         return;
     }
-    buf[base + lo..=base + hi].fill(c);
+    buf[base + lo..=end].fill(c);
 }
 
-/// Залить диск прямо в буфер окна.
+    /// Залить диск прямо в буфер окна.
 fn disc565(buf: &mut [u16], stride: usize, w: usize, h: usize, cx: i32, cy: i32, r: i32, c: u16) {
     if r <= 0 {
         return;
@@ -559,13 +573,30 @@ impl Frame {
         let (hpx, hpy) = cam.to_screen(hx, hy, width, height);
         disc565(buf, st, w, hh, hpx, hpy, look.hero_radius, hero);
 
+        // Спрайт выводится в 36 из маски 24 (x1.5) — размер врага по просьбе
+        // владельца. Масштаб применяется ЗДЕСЬ, маску в контенте не увеличиваем.
+        let sprite_scale = 1500;
         for (_, ex, ey) in battle.enemies_xy() {
             let x = override_x.unwrap_or(ex);
             let (px, py) = cam.to_screen(x, ey, width, height);
-            if !in_frame_rect(px, py, look.enemy_radius + 2, wi, hi) {
+            if !in_frame_rect(px, py, look.enemy_radius + 4, wi, hi) {
                 continue;
             }
-            disc565(buf, st, w, hh, px, py, look.enemy_radius, enemy);
+            if look.enemy_sprite.is_empty() {
+                disc565(buf, st, w, hh, px, py, look.enemy_radius, enemy);
+            } else {
+                Frame::sprite565(
+                    buf,
+                    st,
+                    w,
+                    hh,
+                    px,
+                    py,
+                    &look.enemy_sprite,
+                    enemy,
+                    sprite_scale,
+                );
+            }
         }
         for (sx, sy) in battle.projectiles_xy() {
             let (px, py) = cam.to_screen(sx, sy, width, height);
@@ -581,7 +612,95 @@ impl Frame {
             }
             disc565(buf, st, w, hh, px, py, look.shot_radius, shot);
         }
+
+        // ДЖОЙСТИК — ПОСЛЕДНИМ слоем: он поверх мира, но не часть его.
+        // Рисуется только когда палец на экране, поэтому на кадр без
+        // касания не стоит ничего. Обод + ручка, как в ответе Опуса:
+        // R = min(w,h)/12, ручка R/3, смещение ручки ограничено R.
+        let stick = crate::ffi::stick_state();
+        if let Some((ox, oy, cx, cy)) = stick {
+            let big = w.min(hh) as i32;
+            let r = (big / 12).max(24);
+            let handle_r = (r / 3).max(8);
+            // Обод: кольцо, а не диск — иначе закроет героя.
+            let ring = rgb565_of([200, 210, 235]);
+            let fill = rgb565_of([70, 80, 110]);
+            // Внутренняя заливка полупрозрачной быть не может (формат без
+            // альфы), поэтому обод светлый, а внутри — тёмный диск чуть
+            // меньше радиуса: так видно и обод, и мир под ним.
+            disc565(buf, st, w, hh, ox, oy, r, ring);
+            disc565(buf, st, w, hh, ox, oy, (r * 3) / 4, fill);
+            // Ручка: смещение от начала касания, не длиннее радиуса.
+            let mut dx = cx - ox;
+            let mut dy = cy - oy;
+            let dist2 = dx as i64 * dx as i64 + dy as i64 * dy as i64;
+            let lim = r as i64;
+            if dist2 > lim * lim && dist2 > 0 {
+                // Целочисленное ограничение длины без f64.
+                let mut len = 0i64;
+                while (len + 1) * (len + 1) <= dist2 {
+                    len += 1;
+                }
+                if len > 0 {
+                    dx = (dx as i64 * lim / len) as i32;
+                    dy = (dy as i64 * lim / len) as i32;
+                }
+            }
+            let hx = ox + dx;
+            let hy = oy + dy;
+            disc565(buf, st, w, hh, hx, hy, handle_r, ring);
+        }
     }
+    /// Нарисовать спрайт с центром в (cx, cy) в БУФЕР ОКНА (RGB565).
+    ///
+    /// `scale_permille` — масштаб вывода в тысячных (1500 = x1.5). Ближайший
+    /// сосед без сглаживания: маска 1 бит, сглаживать нечего, а фильтрация
+    /// только размыла бы силуэт. Масштаб применяется ТОЛЬКО здесь: маску
+    /// в контенте не увеличиваем, иначе x1.5 применился бы дважды.
+    fn sprite565(
+        buf: &mut [u16],
+        stride: usize,
+        w: usize,
+        h: usize,
+        cx: i32,
+        cy: i32,
+        sprite: &crate::content::Sprite,
+        color: u16,
+        scale_permille: i32,
+    ) {
+        if sprite.is_empty() || scale_permille <= 0 {
+            return;
+        }
+        let src_size = sprite.size as i32;
+        let dst_size = (src_size * scale_permille / 1000).max(1);
+        let half = dst_size / 2;
+        let left = cx - half;
+        let top = cy - half;
+        for dy in 0..dst_size {
+            let py = top + dy;
+            if py < 0 || py >= h as i32 {
+                continue;
+            }
+            // Ближайший сосед: dst -> src.
+            let sy = (dy * src_size / dst_size) as u32;
+            let row_base = py as usize * stride;
+            for dx in 0..dst_size {
+                let px = left + dx;
+                if px < 0 || px >= w as i32 {
+                    continue;
+                }
+                let sx = (dx * src_size / dst_size) as u32;
+                if !sprite.cover(sx, sy) {
+                    continue;
+                }
+                let at = row_base + px as usize;
+                if at < buf.len() {
+                    buf[at] = color;
+                }
+            }
+        }
+    }
+
 }
 
 /// Пиксель RGB565: 5 бит красного, 6 зелёного, 5 синего. Формат

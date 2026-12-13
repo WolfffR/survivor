@@ -31,7 +31,7 @@ fn arena(name: &str, extra_limits: &str) -> Battle {
         format!(
             r#"{{"mod":"core","seed":7,"hero":{{"hp":100000,"speed":0}},
                 "limits":{{"max_alive":64,"pickup_radius":0{extra_limits}}},
-                "enemies":[{{"id":"slime","hp":100000,"speed":400,"damage":5}}],
+                "enemies":[{{"id":"slime","hp":100000,"speed":8,"damage":5}}],
                 "waves":[{{"id":"w1","spawns":[{{"enemy":"core:slime","count":2}}]}}]}}"#
         ),
     )
@@ -98,7 +98,9 @@ fn ten_seconds_are_the_same_tick_at_any_fps() {
     assert_eq!(a, b, "30 и 60 FPS дали разный мир");
     assert_eq!(b, c, "60 и 144 FPS дали разный мир");
 
-    // И бой обязан был состояться, иначе сравнивать нечего.
+    // И бой обязан был состояться, иначе сравнивать нечего. Касание теперь
+    // перекрытие тел (21 единица при радиусах 16+5), поэтому враг идёт
+    // со скоростью 8: он обязан ДОЙТИ, а не проскочить окно за один шаг.
     assert!(a.1 < 100000, "герой обязан получить урон, иначе тест пустой");
 }
 

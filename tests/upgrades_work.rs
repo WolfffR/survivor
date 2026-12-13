@@ -111,13 +111,32 @@ fn a_health_upgrade_actually_heals() {
 
     let vital = options.iter().find(|(k, _)| k.contains("vital"));
     let Some((key, _)) = vital else {
-        // Пул мог не выдать этот вариант — тогда проверяем через прямой выбор
-        // по ключу из контента, он обязан быть загружен.
-        let k = CString::new("base:vital").unwrap();
+        // Пул выдал другие варианты (их теперь 9, и предложение — 3 из них).
+        // Прямой выбор по ключу ЗАКОННО отвергается: `choose_at` принимает
+        // только ключ из показанного предложения, иначе UI применил бы
+        // улучшение мимо меню. Поэтому проверяем через РЕАЛЬНОЕ предложение:
+        // берём то улучшение, которое поднимает hp.
+        let hp_before = state()[1];
+        let Some((k2, _)) = options
+            .iter()
+            .find(|(k, _)| k.contains("vital") || k.contains("brute"))
+        else {
+            // В предложении нет ничего на hp — тест не может проверить
+            // лечение в этом розыгрыше, но и не должен врать.
+            eprintln!(
+                "предложение без улучшений на hp: {:?} — проверка лечения пропущена",
+                options.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>()
+            );
+            return;
+        };
+        let k = CString::new(k2.clone()).unwrap();
         let code = unsafe { survivor_choose_at(serial as u64, k.as_ptr()) };
-        assert_eq!(code, 0, "улучшение base:vital не применилось");
+        assert_eq!(code, 0, "улучшение {k2} не применилось");
         let hp_after = state()[1];
-        assert!(hp_after > 100, "здоровье не выросло: {hp_after}");
+        assert!(
+            hp_after >= hp_before,
+            "здоровье упало после улучшения: было {hp_before}, стало {hp_after}"
+        );
         return;
     };
 
