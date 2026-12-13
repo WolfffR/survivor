@@ -188,6 +188,9 @@ struct SpawnId(u32);
 struct Chest {
     /// Сколько опыта внутри.
     xp: i32,
+    /// Тик, на котором сундук выставлен. Нужен, чтобы он прожил ХОТЯ БЫ
+    /// один кадр: спавн и подбор в одном тике делали его невидимым.
+    born_tick: u32,
 }
 
 /// Печать на земле: взрывается, когда враг подходит, если уже взведена.
@@ -1448,24 +1451,35 @@ impl Battle {
             let mut rng = Rng::new(sub_seed(self.seed, "chestpos", idx));
             // Одно из 32 направлений — таблица, без f64: детерминизм.
             let dir = (rng.next_u64() % 32) as i32;
-            let radius = 90 + (rng.next_u64() % 51) as i32; // 90..140
+            // 260..380: ДАЛЬШЕ радиуса подбора (150), иначе сундук подберётся
+            // мгновенно и игрок его не увидит. Но и близко: на кадре 1080 виден.
+            let radius = 260 + (rng.next_u64() % 121) as i32;
             // cos/sin через целочисленную таблицу на 32 шага, масштаб 1000.
             let (cx, cy) = cos_sin_32(dir);
             let x = hx + radius * cx / 1000;
             let y = hy + radius * cy / 1000;
             // Награда: пять обычных орбов опыта врага.
-            self.world.spawn((Pos { x, y }, Chest { xp: 10 }));
+            self.world.spawn((Pos { x, y }, Chest { xp: 10, born_tick: self.tick }));
             self.note(format!(
                 "тик {}: сундук появился в ({x}, {y})",
                 self.tick
             ));
             self.events.push(Ev::ItemDropped { item: "base:chest".into() });
         }
-        // Подобрать те, до которых дошли.
+        // Подобрать те, до которых дошли. ТОЛЬКО УЖЕ ЛЕЖАВШИЕ: спавн и
+        // подбор в одном тике означали, что сундук не проживает НИ ОДНОГО
+        // кадра — он появлялся и исчезал внутри `step`, игрок его не видел
+        // никогда. Поэтому сундук этого тика помечается и подбирается со
+        // СЛЕДУЮЩЕГО.
         let (hx, hy) = self.hero_pos();
         let r = self.limits.pickup_radius;
+        let now = self.tick;
         let mut taken: Vec<(Entity, i32)> = Vec::new();
         for (e, (pos, c)) in self.world.query::<(&Pos, &Chest)>().iter() {
+            // Возраст: сундук, выставленный на ЭТОМ тике, не подбирается.
+            if c.born_tick >= now {
+                continue;
+            }
             if (pos.x - hx).abs() <= r && (pos.y - hy).abs() <= r {
                 taken.push((e, c.xp));
             }
@@ -2024,6 +2038,24 @@ impl Battle {
     /// Сколько предметов лежит на земле.
     pub fn drops_on_ground(&self) -> usize {
         self.world.query::<&ItemDrop>().iter().count()
+    }
+
+    /// Где лежат неподобранные СУНДУКИ — для рендера.
+    ///
+    /// Отдельно от `drops_on_ground`: сундук рисуется другим цветом и крупнее
+    /// (это награда, её надо видеть), а предметы инвентаря — мелочью.
+    pub fn chests_xy(&self) -> Vec<(i32, i32)> {
+        let mut out = Vec::new();
+        for (_e, (pos, _chest)) in self.world.query::<(&Pos, &Chest)>().iter() {
+            out.push((pos.x, pos.y));
+        }
+        out.sort();
+        out
+    }
+
+    /// Сколько сундуков ещё появится в этом забеге (для проверок).
+    pub fn chests_left(&self) -> usize {
+        self.chest_ticks.len().saturating_sub(self.chest_next)
     }
 
     fn collect_orbs(&mut self) -> Result<(), PlayError> {

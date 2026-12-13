@@ -70,7 +70,7 @@ fn the_frame_is_drawn_while_a_choice_is_open() {
 
     // 1. Дойти до меню.
     let mut menu_tick = None;
-    for tick in 1..=2000u32 {
+    for tick in 1..=6000u32 {
         let code = draw(tick, &mut px);
         assert_eq!(code, 0, "кадр не нарисован на тике {tick} (код {code})");
         if menu().is_some() {
@@ -95,7 +95,7 @@ fn the_menu_arrives_as_one_snapshot_with_serial_and_labels() {
     open();
     let mut px = vec![0i32; 1080 * 2207];
     let mut found = None;
-    for tick in 1..=2000u32 {
+    for tick in 1..=6000u32 {
         draw(tick, &mut px);
         if let Some(m) = menu() {
             found = Some(m);
@@ -122,7 +122,7 @@ fn a_choice_applies_exactly_once_and_frames_continue() {
     let mut px = vec![0i32; 1080 * 2207];
     let mut serial = 0i64;
     let mut key = String::new();
-    for tick in 1..=2000u32 {
+    for tick in 1..=6000u32 {
         draw(tick, &mut px);
         if let Some((s, opts)) = menu() {
             serial = s;
@@ -164,7 +164,7 @@ fn a_late_tap_from_an_old_menu_is_refused() {
     let mut px = vec![0i32; 1080 * 2207];
     let mut first_serial = 0i64;
     let mut key = String::new();
-    for tick in 1..=2000u32 {
+    for tick in 1..=6000u32 {
         draw(tick, &mut px);
         if let Some((s, opts)) = menu() {
             first_serial = s;
@@ -195,7 +195,7 @@ fn a_small_buffer_is_refused_instead_of_returning_a_cut_menu() {
     // не то улучшение. Малый буфер обязан дать ОТРИЦАТЕЛЬНЫЙ ответ.
     open();
     let mut px = vec![0i32; 1080 * 2207];
-    for tick in 1..=2000u32 {
+    for tick in 1..=6000u32 {
         draw(tick, &mut px);
         if menu().is_some() {
             break;
@@ -225,7 +225,7 @@ fn enemies_spawn_inside_the_visible_ring() {
     let mut buf = vec![0i32; 2 * 256];
     let mut far = 0;
     let mut near = 0;
-    for tick in 1..=400u32 {
+    for tick in 1..=6000u32 {
         assert_eq!(draw(tick, &mut px), 0, "кадр не нарисован на тике {tick}");
         let n = unsafe { survivor_debug_enemies(buf.as_mut_ptr(), 256) };
         if n <= 1 {

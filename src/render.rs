@@ -598,6 +598,47 @@ impl Frame {
                 );
             }
         }
+        // СУНДУКИ — путь телефона (RGB565). Без этого сундуки спавнились и
+        // подбирались, но игрок их НЕ ВИДЕЛ.
+        //
+        // Размер 34x26 (было 22x16): на кадре 720 первом варианте объект
+        // читался как «жёлтая точка», а не как сундук — проверено глазами.
+        // Тёмный контур по краю отделяет от врагов и фона, светлый блик
+        // сверху задаёт объём.
+        let chest_body = rgb565_of([235, 190, 60]);
+        let chest_lid = rgb565_of([140, 100, 18]);
+        let chest_edge = rgb565_of([70, 50, 10]);
+        let chest_shine = rgb565_of([255, 240, 150]);
+        for (cx, cy) in battle.chests_xy() {
+            let (px, py) = cam.to_screen(cx, cy, width, height);
+            if !in_frame_rect(px, py, 20, wi, hi) {
+                continue;
+            }
+            let (hw, hh2) = (17, 13);
+            // Тело.
+            for dy in -hh2..=hh2 {
+                hline565(buf, st, w, py + dy, px - hw, px + hw, chest_body);
+            }
+            // Контур: крайние строки и столбцы тёмные.
+            hline565(buf, st, w, py - hh2, px - hw, px + hw, chest_edge);
+            hline565(buf, st, w, py + hh2, px - hw, px + hw, chest_edge);
+            for dy in -hh2..=hh2 {
+                hline565(buf, st, w, py + dy, px - hw, px - hw, chest_edge);
+                hline565(buf, st, w, py + dy, px + hw, px + hw, chest_edge);
+            }
+            // Крышка: тёмная полоса в верхней трети.
+            for dy in -hh2 + 1..=-hh2 + 5 {
+                hline565(buf, st, w, py + dy, px - hw + 1, px + hw - 1, chest_lid);
+            }
+            // Блик на крышке: светлая полоса.
+            hline565(buf, st, w, py - hh2 + 2, px - hw + 3, px + hw - 3, chest_shine);
+            // Замок по центру, поверх крышки и тела.
+            for dy in -hh2 + 5..=-hh2 + 10 {
+                hline565(buf, st, w, py + dy, px - 3, px + 3, chest_lid);
+            }
+            hline565(buf, st, w, py - hh2 + 7, px - 1, px + 1, chest_shine);
+        }
+
         for (sx, sy) in battle.projectiles_xy() {
             let (px, py) = cam.to_screen(sx, sy, width, height);
             if !in_frame_rect(px, py, look.shot_radius + 1, wi, hi) {

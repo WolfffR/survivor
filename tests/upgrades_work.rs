@@ -66,7 +66,7 @@ fn menu() -> Option<(i64, Vec<(String, String)>)> {
 /// (порог первой ступени 60 опыта при 2 за слизня), и первый выбор в живом
 /// контенте приходит на ~1090-м тике. Проверка та же — просто ждём дольше.
 fn reach_menu(px: &mut [i32]) -> (i64, Vec<(String, String)>) {
-    for tick in 1..=2000u32 {
+    for tick in 1..=6000u32 {
         assert_eq!(draw(tick, px), 0, "кадр не нарисован на тике {tick}");
         if let Some(m) = menu() {
             return m;

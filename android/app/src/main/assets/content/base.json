@@ -298,7 +298,8 @@
     "spawn_inner": 500,
     "spawn_outer": 700,
     "contact_damage_cap": 2,
-    "contact_guard_ticks": 90
+    "contact_guard_ticks": 90,
+    "pickup_radius": 150
   },
   "levels": [
     {
