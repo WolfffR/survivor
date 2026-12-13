@@ -11,10 +11,10 @@ use std::collections::HashMap;
 
 use hecs::{Entity, World};
 
-use super::{isqrt64, advance, cos_sin_32, step_components, brain_step,
-            swept_touching, touching, touching_with, ApplyFn, Battle, Bonus, Chest, Ev,
-            From, Hero, Hp, ItemDrop, LiveSpell, LOG_CAP, Mind, Mine, Move, OnHit, Pos,
-            Projectile, Shot, SpawnId, Tag, Touch, Xp};
+use super::geom::{advance, brain_step, cos_sin_32, isqrt64, step_components,
+                  swept_touching, touching, touching_with};
+use super::{ApplyFn, Battle, Bonus, Chest, Ev, From, Hero, Hp, ItemDrop, LiveSpell,
+            LOG_CAP, Mind, Mine, Move, OnHit, Pos, Projectile, Shot, SpawnId, Tag, Touch, Xp};
 use crate::content::{Brain, BrainKind, Content, EffectSpec, EnemyDef, LevelDef, Spell,
                      Trigger, Upgrade};
 
