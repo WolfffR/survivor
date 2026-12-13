@@ -339,7 +339,13 @@ fn the_frame_is_converted_while_the_buffer_is_still_locked() {
     // (смена размера, reset, следующий draw), и Java читает освобождённую
     // память. На устройстве это мусор на экране, падение в libc или
     // зависание — «через раз».
-    let src = read("src/ffi.rs");
+    // Точки входа рендера живут в src/ffi/render_api.rs после распила ffi.
+    // Ищем там, а если файла ещё нет — падаем с внятным текстом.
+    let src = if std::path::Path::new("src/ffi/render_api.rs").exists() {
+        read("src/ffi/render_api.rs")
+    } else {
+        read("src/ffi.rs")
+    };
     let i = src.find("fn survivor_draw_rgb565")
         .expect("нет survivor_draw_rgb565 — путь кадра в формат окна пропал");
     let rest = &src[i..];
