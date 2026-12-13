@@ -748,3 +748,23 @@ pub extern "system" fn Java_com_wolf_survivor_Native_drawRgb565Direct(
         )
     }
 }
+
+/// Состояние джойстика из Java: где палец начал и где сейчас (пиксели кадра).
+///
+/// Отдельно от `Native_setMove`: тот отдаёт вектор в СИМУЛЯЦИЮ, а этот —
+/// экранные координаты для ОТРИСОВКИ. Без него джойстик не виден: рендер
+/// читает состояние, которое никто не заполняет.
+///
+/// 0 успех; 8 блокировка отравлена.
+#[no_mangle]
+pub extern "system" fn Java_com_wolf_survivor_Native_setStick(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    active: jint,
+    ox: jint,
+    oy: jint,
+    cx: jint,
+    cy: jint,
+) -> jint {
+    ffi::survivor_set_stick(active, ox, oy, cx, cy)
+}

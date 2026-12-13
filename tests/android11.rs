@@ -373,6 +373,39 @@ fn the_frame_is_converted_while_the_buffer_is_still_locked() {
 }
 
 #[test]
+fn the_stick_is_actually_wired_from_java_to_the_renderer() {
+    // ДЖОЙСТИК БЫЛ НАРИСОВАН И НЕ ВИДЕН: рендер читал состояние из FFI,
+    // а Java его не заполняла — ни `setStick` в Native.java, ни вызова из
+    // GameView. На сервере проверка проходила (тест сам звал set_stick),
+    // на телефоне джойстика не было бы вовсе.
+    //
+    // Проверяем ВСЮ цепочку: объявление в Java -> вызов из GameView ->
+    // символ в .so.
+    let native = read("android/app/src/main/java/com/wolf/survivor/Native.java");
+    assert!(
+        native.contains("native int setStick("),
+        "в Native.java нет объявления setStick: Java не может передать состояние"
+    );
+
+    let gv = read("android/app/src/main/java/com/wolf/survivor/GameView.java");
+    assert!(
+        gv.contains("Native.setStick(1") && gv.contains("Native.setStick(0"),
+        "GameView не зовёт setStick: джойстик не будет виден на телефоне"
+    );
+
+    let jni = read("src/jni.rs");
+    assert!(
+        jni.contains("Java_com_wolf_survivor_Native_setStick"),
+        "нет JNI-символа setStick: вызов из Java упадёт UnsatisfiedLinkError"
+    );
+
+    // Ветки касания, на которых стик обязан обновляться.
+    for ev in ["ACTION_DOWN", "ACTION_MOVE", "ACTION_UP"] {
+        assert!(gv.contains(ev), "нет ветки {ev}: касание не обрабатывается");
+    }
+}
+
+#[test]
 fn the_build_repacks_a_fresh_library() {
     // build_apk.sh брал готовую .so из target/ и НЕ пересобирал: правки Rust
     // молча не попадали в APK, а выглядело это как «код изменён, поведение

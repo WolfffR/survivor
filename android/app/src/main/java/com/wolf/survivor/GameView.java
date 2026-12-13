@@ -482,6 +482,10 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
                     touchY = e.getY();
                     touchActive = true;
                 }
+                // Джойстик должен быть ВИДЕН: отдаём точке касания и текущую
+                // позицию пальца в пикселях кадра. Без этого он не рисуется.
+                Native.setStick(1, Math.round(touchX), Math.round(touchY),
+                        Math.round(e.getX()), Math.round(e.getY()));
                 aimFrom(Math.round(e.getX() - touchX), Math.round(e.getY() - touchY));
                 return true;
             case MotionEvent.ACTION_MOVE:
@@ -490,11 +494,15 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
                     touchY = e.getY();
                     touchActive = true;
                 }
+                Native.setStick(1, Math.round(touchX), Math.round(touchY),
+                        Math.round(e.getX()), Math.round(e.getY()));
                 aimFrom(Math.round(e.getX() - touchX), Math.round(e.getY() - touchY));
                 return true;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 touchActive = false;
+                // Палец ушёл — джойстик гаснет.
+                Native.setStick(0, 0, 0, 0, 0);
                 aimFrom(0, 0);
                 return true;
             default:
