@@ -102,8 +102,22 @@ if [ "$DL" != "200" ] || [ "$GOT" != "$SIZE" ]; then
   exit 5
 fi
 if [ "$(sha256sum /tmp/pub_check.apk | cut -d' ' -f1)" != "$SHA" ]; then
-  echo "ПРОВЕРКА ПРОВАЛИЛАСЬ: sha256 скачанного не совпал" >&2
-  exit 5
+  # CDN GitHub может отдать ЗАКЭШИРОВАННЫЙ файл по тому же пути релиза:
+  # имя asset то же (survivor.apk), содержимое другое. ?nocache не спасает,
+  # если кэш уже лёг. Поэтому не падаем сразу, а ПОВТОРЯЕМ с задержкой и
+  # отдельным уникальным запросом.
+  echo "sha256 не совпал сразу — вероятен кэш CDN, повторяю через 15 с" >&2
+  sleep 15
+  curl -sL -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
+    -o /tmp/pub_check2.apk "$FINAL?nocache=${VER}-$(date +%s)"
+  GOT2=$(sha256sum /tmp/pub_check2.apk 2>/dev/null | cut -d' ' -f1)
+  if [ "$GOT2" != "$SHA" ]; then
+    echo "ПРОВЕРКА ПРОВАЛИЛАСЬ: sha256 не совпал и после повтора" >&2
+    echo "  ожидалось: $SHA" >&2
+    echo "  получено:  $GOT2" >&2
+    exit 5
+  fi
+  echo "сверка прошла со второго раза (первый ответ был из кэша CDN)"
 fi
 
 # Проверяем и постоянную ссылку — по ней телефон и обновляется.
