@@ -242,7 +242,7 @@ fn a_resumed_battle_carries_on_from_the_saved_tick() {
     b.run(120, None).unwrap();
     let save = Save::from_battle(&b);
 
-    let resumed = Battle::from_save(load_dir(&dir).unwrap(), &save)
+    let resumed = Battle::resume(load_dir(&dir).unwrap(), &save.snapshot())
         .expect("бой поднимается из своего же сейва");
     assert_eq!(resumed.tick(), save.tick, "тик из сейва, а не ноль");
     assert_eq!(resumed.hero_pos(), (save.hero_x, save.hero_y));
@@ -263,7 +263,7 @@ fn a_passed_wave_does_not_come_back_after_a_load() {
     let save = Save::from_battle(&b);
     assert_eq!(save.fired[0], 1, "волна `a` уже вышла");
 
-    let mut resumed = Battle::from_save(load_dir(&dir).unwrap(), &save).unwrap();
+    let mut resumed = Battle::resume(load_dir(&dir).unwrap(), &save.snapshot()).unwrap();
     // Сейв снят на пустом поле — и загрузка не имеет права его населить.
     // Проверка на самих событиях загрузки ловит спавн, случившийся ВНУТРИ
     // `from_save` (пока `fired` ещё в нуле); шаг за шагом его уже не видно.
@@ -314,7 +314,7 @@ fn a_resumed_interval_spell_waits_for_its_slot_instead_of_firing_at_once() {
         .expect("у интервального заклинания есть расписание");
     assert!(next > save.tick, "слот выстрела впереди: {next} при тике {}", save.tick);
 
-    let resumed = Battle::from_save(load_dir(&dir).unwrap(), &save).unwrap();
+    let resumed = Battle::resume(load_dir(&dir).unwrap(), &save.snapshot()).unwrap();
     assert_eq!(
         resumed.spell_schedule().iter().find(|(k, _)| k == "core:bolt").map(|(_, n)| *n),
         Some(next),
@@ -345,7 +345,7 @@ fn a_save_that_remembers_more_waves_than_the_content_does_not_load() {
     let mut save = Save::from_battle(&Battle::new(load_dir(&d).unwrap()).unwrap());
     save.fired = vec![1, 1, 1];
     save.wave_index = 1;
-    let err = match Battle::from_save(content.clone(), &save) {
+    let err = match Battle::resume(content.clone(), &save.snapshot()) {
         Ok(_) => panic!("волн в сейве больше, чем в контенте, — должен быть отказ"),
         Err(e) => e,
     };
@@ -353,7 +353,7 @@ fn a_save_that_remembers_more_waves_than_the_content_does_not_load() {
 
     save.fired = vec![1];
     save.wave_index = 0;
-    assert!(Battle::from_save(content, &save).is_ok(), "согласованный сейв поднимается");
+    assert!(Battle::resume(content, &save.snapshot()).is_ok(), "согласованный сейв поднимается");
 }
 
 #[test]
@@ -362,7 +362,7 @@ fn a_save_that_names_a_spell_the_content_lost_does_not_load() {
     b.run(10, None).unwrap();
     let mut save = Save::from_battle(&b);
     save.spells.push(("core:ghost".into(), 5));
-    let err = match Battle::from_save(load_dir(&dir).unwrap(), &save) {
+    let err = match Battle::resume(load_dir(&dir).unwrap(), &save.snapshot()) {
         Ok(_) => panic!("заклинания из сейва нет в контенте — должен быть отказ"),
         Err(e) => e,
     };
@@ -412,7 +412,7 @@ fn a_resumed_clear_based_battle_advances_to_the_next_wave_not_the_previous_one()
 
     // Мир боя в сейв не пишется, поэтому загруженный бой стоит на второй волне
     // с пустым полем. Первый же шаг — это зачистка: дальше идёт ТРЕТЬЯ волна.
-    let mut resumed = Battle::from_save(load_dir(&d).unwrap(), &save).unwrap();
+    let mut resumed = Battle::resume(load_dir(&d).unwrap(), &save.snapshot()).unwrap();
     assert_eq!(resumed.wave_progress().0, 1, "номер волны из сейва, а не ноль");
     assert_eq!(resumed.living_count(), 0, "врагов сейв не хранит");
     resumed.step_once().unwrap();
@@ -445,7 +445,7 @@ fn a_resumed_battle_takes_its_hero_from_the_save_not_from_the_content() {
     save.hero_y = -5678;
     save.bonus = 9;
 
-    let resumed = Battle::from_save(load_dir(&dir).unwrap(), &save).unwrap();
+    let resumed = Battle::resume(load_dir(&dir).unwrap(), &save.snapshot()).unwrap();
     assert_eq!(resumed.hero_hp(), 37, "hp из сейва, а не из контента (100)");
     assert_eq!(resumed.hero_pos(), (1234, -5678), "позиция героя из сейва");
     assert_eq!(resumed.bonus(), 9, "бонус урона из сейва");

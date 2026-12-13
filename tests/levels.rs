@@ -197,7 +197,7 @@ fn a_level_beyond_the_table_is_refused_not_trimmed() {
     b.step_once().unwrap();
     let mut s = Save::from_battle(&b);
     s.level = 5;
-    let err = match Battle::from_save(load_dir(&d).unwrap(), &s) {
+    let err = match Battle::resume(load_dir(&d).unwrap(), &s.snapshot()) {
         Ok(_) => panic!("ступень выше таблицы — отказ, а не обрезка"),
         Err(e) => e,
     };
@@ -221,7 +221,7 @@ fn the_resumed_battle_keeps_the_level_it_had() {
     b.kill_all_for_tests();
     b.step_once().unwrap();
     let s = Save::from_battle(&b);
-    let back = Battle::from_save(load_dir(Path::new(&d)).unwrap(), &s).unwrap();
+    let back = Battle::resume(load_dir(Path::new(&d)).unwrap(), &s.snapshot()).unwrap();
     assert_eq!(back.xp(), b.xp(), "опыт восстановлен");
     assert_eq!(back.level(), b.level(), "ступень восстановлена");
     assert_eq!(

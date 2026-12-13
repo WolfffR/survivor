@@ -984,7 +984,7 @@ pub extern "C" fn survivor_load(
     if save.check_mods(&content).is_err() {
         return 17;
     }
-    let battle = match Battle::from_save(content, &save) {
+    let battle = match Battle::resume(content, &save.snapshot()) {
         Ok(b) => b,
         Err(_) => return 18,
     };

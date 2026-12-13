@@ -497,6 +497,32 @@ pub struct Battle {
     spawn_queue: std::collections::VecDeque<(usize, u32, u32)>,
 }
 
+/// Всё, что нужно бою, чтобы продолжить забег с сохранённого состояния.
+///
+/// Объявлено здесь, в нижнем слое, а не в `save`: иначе `sim` пришлось бы
+/// знать о слое хранения, и таблицы сейва диктовали бы форму боя. Обратное
+/// направление верное: `save` заполняет этот снимок из файла и сериализует
+/// его обратно. Формат файла — дело `save`, форма состояния — дело `sim`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub tick: u32,
+    pub hero_hp: i32,
+    pub hero_x: i32,
+    pub hero_y: i32,
+    pub bonus: i32,
+    pub choice_serial: u64,
+    pub wave_index: usize,
+    pub fired: Vec<u32>,
+    pub spawned_so_far: u32,
+    pub chose: bool,
+    /// Когда выстрелит каждое интервальное заклинание: ключ и абсолютный тик.
+    pub spells: Vec<(String, u32)>,
+    pub xp: i64,
+    pub level: u32,
+    /// Класс, которым играется забег (`mod:id`).
+    pub class: Option<String>,
+}
+
 impl Battle {
     pub fn new(content: Content) -> Result<Self, PlayError> {
         Self::build(content, true)
@@ -511,11 +537,11 @@ impl Battle {
     ///
     /// Без этого «сейв» не восстанавливал ничего: загрузка начинала забег
     /// заново и заново спавнила уже пройденные волны.
-    pub fn from_save(content: Content, save: &crate::save::Save) -> Result<Self, PlayError> {
+    pub fn resume(content: Content, snap: &Snapshot) -> Result<Self, PlayError> {
         // Класс забега берётся из сейва, а не из контента: игрок мог выбрать
         // другого, и продолжение чужим классом отдало бы ему не те статы и не
         // тот набор заклинаний — без единого признака подмены.
-        let content = match &save.class {
+        let content = match &snap.class {
             Some(key) => content.with_class(key).map_err(|e| PlayError {
                 detail: "в контенте нет класса из сейва".into(),
                 key: format!("{key} ({})", e.detail),
@@ -523,7 +549,7 @@ impl Battle {
             None => content,
         };
         let mut battle = Self::build(content, false)?;
-        battle.apply_save(save)?;
+        battle.apply_snapshot(snap)?;
         Ok(battle)
     }
 
@@ -673,28 +699,28 @@ impl Battle {
     /// помнит больше волн, чем есть сейчас, или заклинание по ключу пропало.
     /// Молча начинать забег с нуля в этом случае нельзя — игрок потеряет
     /// прогресс и не узнает почему.
-    fn apply_save(&mut self, save: &crate::save::Save) -> Result<(), PlayError> {
-        if save.fired.len() > self.waves.len() {
+    fn apply_snapshot(&mut self, snap: &Snapshot) -> Result<(), PlayError> {
+        if snap.fired.len() > self.waves.len() {
             return Err(PlayError {
                 detail: format!(
                     "в сейве {} порций волн, а в контенте {} волн",
-                    save.fired.len(),
+                    snap.fired.len(),
                     self.waves.len()
                 ),
                 key: "save.waves".into(),
             });
         }
-        if save.wave_index > self.waves.len() - 1 {
+        if snap.wave_index > self.waves.len() - 1 {
             return Err(PlayError {
                 detail: format!(
                     "сейв на волне {}, а волн в контенте {}",
-                    save.wave_index + 1,
+                    snap.wave_index + 1,
                     self.waves.len()
                 ),
                 key: "save.waves".into(),
             });
         }
-        for (key, next) in &save.spells {
+        for (key, next) in &snap.spells {
             let live = self
                 .spells
                 .iter_mut()
@@ -706,29 +732,29 @@ impl Battle {
             live.next = *next;
         }
 
-        self.tick = save.tick;
-        self.wave_index = save.wave_index;
-        self.fired = save.fired.clone();
+        self.tick = snap.tick;
+        self.wave_index = snap.wave_index;
+        self.fired = snap.fired.clone();
         self.fired.resize(self.waves.len(), 0);
-        self.spawned_so_far = save.spawned_so_far;
-        self.chose = save.chose;
-        self.choice_index = save.choice_serial;
+        self.spawned_so_far = snap.spawned_so_far;
+        self.chose = snap.chose;
+        self.choice_index = snap.choice_serial;
         self.pending = false;
         self.offered.clear();
         self.offered_at_spawned = None;
         self.done = false;
 
         if let Ok(mut pos) = self.world.get::<&mut Pos>(self.hero) {
-            pos.x = save.hero_x;
-            pos.y = save.hero_y;
+            pos.x = snap.hero_x;
+            pos.y = snap.hero_y;
         }
         if let Ok(mut hp) = self.world.get::<&mut Hp>(self.hero) {
-            hp.cur = save.hero_hp;
+            hp.cur = snap.hero_hp;
         }
         if let Ok(mut bonus) = self.world.get::<&mut Bonus>(self.hero) {
-            bonus.damage = save.bonus;
+            bonus.damage = snap.bonus;
         }
-        self.set_progress(save.xp, save.level)?;
+        self.set_progress(snap.xp, snap.level)?;
         self.hero_dir = (0, 0);
         Ok(())
     }
@@ -1132,7 +1158,7 @@ impl Battle {
                     "в сейве уровень {level}, а ступеней в контенте {}",
                     self.levels.len()
                 ),
-                key: "save.level".into(),
+                key: "snap.level".into(),
             });
         }
         self.xp = xp;

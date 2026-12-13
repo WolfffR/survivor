@@ -112,6 +112,27 @@ impl Save {
         s
     }
 
+    /// Снимок для продолжения боя. `sim` не знает о `Save`, поэтому
+    /// перевод между форматом файла и формой состояния живёт здесь.
+    pub fn snapshot(&self) -> crate::sim::Snapshot {
+        crate::sim::Snapshot {
+            tick: self.tick,
+            hero_hp: self.hero_hp,
+            hero_x: self.hero_x,
+            hero_y: self.hero_y,
+            bonus: self.bonus,
+            choice_serial: self.choice_serial,
+            wave_index: self.wave_index,
+            fired: self.fired.clone(),
+            spawned_so_far: self.spawned_so_far,
+            chose: self.chose,
+            spells: self.spells.clone(),
+            xp: self.xp,
+            level: self.level,
+            class: self.class.clone(),
+        }
+    }
+
     pub fn to_json(&self) -> String {
         let mods: Vec<Value> = self
             .mods

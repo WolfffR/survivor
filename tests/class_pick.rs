@@ -160,7 +160,7 @@ fn the_picked_class_survives_the_save_and_the_resume() {
 
     let text = save.to_json();
     let back = Save::parse(&text, "mem.json").unwrap();
-    let resumed = Battle::from_save(load_dir(&content()).unwrap(), &back).unwrap();
+    let resumed = Battle::resume(load_dir(&content()).unwrap(), &back.snapshot()).unwrap();
     assert_eq!(resumed.class_key(), Some("core:alpha"), "продолжение тем же классом");
     assert_eq!((resumed.hero_hp(), resumed.hero_speed()), (70, 90), "и его статы");
     assert_eq!(resumed.bonus(), 9, "пассивка класса не начислилась второй раз? — она в сейве");
@@ -174,7 +174,7 @@ fn a_save_from_a_class_the_content_lost_is_refused() {
     b.run(2, None).unwrap();
     let mut save = Save::from_battle(&b);
     save.class = Some("core:vanished".into());
-    let err = match Battle::from_save(load_dir(&content()).unwrap(), &save) {
+    let err = match Battle::resume(load_dir(&content()).unwrap(), &save.snapshot()) {
         Ok(_) => panic!("бой не имеет права собраться чужим классом"),
         Err(e) => e,
     };
