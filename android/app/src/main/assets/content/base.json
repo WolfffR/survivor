@@ -201,12 +201,14 @@
     "choice_per_wave": false,
     "choice_every": 300,
     "spawn_inner": 500,
-    "spawn_outer": 700
+    "spawn_outer": 700,
+    "contact_damage_cap": 2,
+    "contact_guard_ticks": 60
   },
   "levels": [
     {
       "id": "l60",
-      "at": 60,
+      "at": 120,
       "effects": [
         {
           "kind": "add_damage",
@@ -216,7 +218,7 @@
     },
     {
       "id": "l180",
-      "at": 180,
+      "at": 240,
       "effects": [
         {
           "kind": "add_hp",
@@ -226,7 +228,7 @@
     },
     {
       "id": "l400",
-      "at": 400,
+      "at": 360,
       "effects": [
         {
           "kind": "add_damage",
@@ -236,7 +238,7 @@
     },
     {
       "id": "l800",
-      "at": 800,
+      "at": 500,
       "effects": [
         {
           "kind": "add_shots",
@@ -246,7 +248,7 @@
     },
     {
       "id": "l1500",
-      "at": 1500,
+      "at": 640,
       "effects": [
         {
           "kind": "add_hp",
@@ -256,7 +258,7 @@
     },
     {
       "id": "l2600",
-      "at": 2600,
+      "at": 780,
       "effects": [
         {
           "kind": "add_damage",

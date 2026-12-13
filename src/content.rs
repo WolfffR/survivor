@@ -557,6 +557,16 @@ pub struct Limits {
     /// двигаться одинаково, поэтому тик считается по СУММЕ времени
     /// (`clock::SimClock`), а не по числу кадров.
     pub tick_hz: u32,
+    /// Потолок урона с ОДНОГО контактного попадания.
+    ///
+    /// Нужен вместе с `contact_guard_ticks`: одна отсрочка без потолка
+    /// пропускает урон босса в 50, а один потолок без отсрочки даёт
+    /// `cap` урона каждый тик (2 × 60 = 120 hp/с). Это параметр КОНТЕНТА, а не
+    /// константа кода: мод с боссами ставит своё значение, не патча рендер.
+    pub contact_damage_cap: i32,
+    /// Отсрочка контактного урона герою после попадания, в тиках.
+    /// Пока идёт — остальные касания ОТБРАСЫВАЮТСЯ, а не копятся.
+    pub contact_guard_ticks: u32,
 }
 
 impl Default for Limits {
@@ -578,6 +588,11 @@ impl Default for Limits {
             choice_per_wave: false,
             choice_every: 900,
             tick_hz: 60,
+            // 0 = потолка нет, отсрочки нет: старое поведение «сумма со всех».
+            // Это дефолт для тестов и старых модов, чтобы их семантика не
+            // менялась молча. Живой контент ставит свои значения в JSON.
+            contact_damage_cap: 0,
+            contact_guard_ticks: 0,
         }
     }
 }
@@ -703,6 +718,8 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
             lim!("max_spawn", max_spawn, u32, 1);
             lim!("max_effects_per_spell", max_effects_per_spell, u32, 1);
             lim!("choice_count", choice_count, u32, 1);
+            lim!("contact_damage_cap", contact_damage_cap, i32, 0);
+            lim!("contact_guard_ticks", contact_guard_ticks, u32, 0);
             lim!("spawn_inner", spawn_inner, i32, 0);
             lim!("spawn_outer", spawn_outer, i32, 0);
             lim!("tick_hz", tick_hz, u32, 1);

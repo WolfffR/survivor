@@ -172,6 +172,15 @@ struct Touch {
 #[derive(Clone, Copy)]
 struct From { x: i32, y: i32 }
 
+/// Стабильный порядковый номер врага на весь бой.
+///
+/// Нужен контакту: из нескольких готовых атакующих выбирается ОДИН, и выбор
+/// обязан быть детерминированным. Порядок обхода `hecs` контрактом не является,
+/// а `Entity` переиспользуется после despawn — оба дают «то же нажатие, другой
+/// бой». Номер растёт при спавне и не переиспользуется.
+#[derive(Clone, Copy)]
+struct SpawnId(u32);
+
 struct LiveSpell {
     spell: Spell,
     next: u32,
@@ -370,6 +379,19 @@ pub struct Battle {
     /// Сколько врагов вышло за бой. Идентификатор паузы между ступенями:
     /// по нему видно, что предложение на ЭТОЙ паузе уже открывали.
     spawned_so_far: u32,
+    /// Глобальная отсрочка контактного урона герою.
+    ///
+    /// Было: у каждого врага свой `Touch.ready`, и урон СУММИРОВАЛСЯ со всех
+    /// готовых. При 14 врагах в контакте замер дал 4.6 урона за касание, и
+    /// забег жил 39 секунд из заявленных 4 волн (последняя на 80-й секунде).
+    /// Толпа давала почти линейный рост входящего DPS: чем больше врагов
+    /// прилипло, тем быстрее смерть, — а выйти из толпы нечем.
+    ///
+    /// Теперь контакт — ОДНО читаемое событие: один атакующий (минимальный
+    /// `SpawnId`, чтобы выбор был детерминирован), не больше `CONTACT_DAMAGE_CAP`
+    /// урона, и отсрочка на `CONTACT_GUARD_TICKS` для всех. Толпа перестаёт
+    /// умножать урон, у игрока появляется окно выйти.
+    contact_ready: u32,
     /// Чему был равен `spawned_so_far`, когда на паузе открывали выбор.
     offered_at_spawned: Option<u32>,
     /// Волна, на зачистке которой выбор уже открывался. Нужен режиму
@@ -515,6 +537,7 @@ impl Battle {
             pending_choices: 0,
             chose: false,
             spawned_so_far: 0,
+            contact_ready: 0,
             offered_at_spawned: None,
             done: false,
             paused: false,
@@ -1115,7 +1138,12 @@ impl Battle {
         Ok(())
     }
 
-    fn apply_contact(&mut self) -> Result<(), PlayError> {
+    /// Старая семантика контакта: урон складывается со ВСЕХ готовых врагов.
+    ///
+    /// Живёт только для контента без `contact_guard_ticks`: старые моды и
+    /// тесты фиксируют именно сумму, и менять их исход молча нельзя. Живой
+    /// контент сюда не попадает — у него отсрочка задана числом.
+    fn apply_contact_legacy(&mut self) -> Result<(), PlayError> {
         let (hx, hy) = self.hero_pos();
         let mut total = 0i32;
         let mut names: Vec<String> = Vec::new();
@@ -1162,6 +1190,95 @@ impl Battle {
             "тик {}: герой коснулся {}, урон {total}, hp {after}",
             self.tick,
             names.join(", ")
+        ));
+        self.events.push(Ev::Touch { damage: total, hp_after: after });
+        if after <= 0 {
+            self.done = true;
+            self.note("бой окончен: герой погиб".into());
+            self.events.push(Ev::HeroDown);
+        }
+        Ok(())
+    }
+
+    /// Контактный урон герою: ОДНО событие за отсрочку, а не сумма со всей толпы.
+    ///
+    /// Было: каждый враг имел свой `Touch.ready`, и урон складывался со всех
+    /// готовых. Замер на живом контенте: 14 врагов в контакте, 4.6 урона за
+    /// касание, смерть на тике 2365 (39 секунд) при том, что последняя волна
+    /// объявлена на 80-й секунде. Толпа давала почти линейный рост входящего
+    /// DPS, и выйти из неё было нечем: любое «прилип» = быстрая смерть.
+    ///
+    /// Теперь: один атакующий за раз (минимальный `SpawnId` — порядок обхода
+    /// `hecs` контрактом не является, а `Entity` переиспользуется), не больше
+    /// `CONTACT_DAMAGE_CAP` урона, и `CONTACT_GUARD_TICKS` отсрочки для всех.
+    /// Остальные касания во время отсрочки ОТБРАСЫВАЮТСЯ, а не копятся: иначе
+    /// накопленное сработало бы сразу после окна и вернуло ту же смерть.
+    fn apply_contact(&mut self) -> Result<(), PlayError> {
+        // Контент без правил (0) живёт по СТАРОЙ семантике: урон складывается
+        // со всех готовых. Так старые моды и фикстуры не меняют исход молча, а
+        // живой контент включает новое правило числами в JSON.
+        if self.limits.contact_guard_ticks == 0 {
+            return self.apply_contact_legacy();
+        }
+        // Отсрочка: пока она идёт, контакт не считается вовсе.
+        if self.tick < self.contact_ready {
+            return Ok(());
+        }
+        let (hx, hy) = self.hero_pos();
+        // Лучший атакующий = минимальный SpawnId среди готовых и касающихся.
+        // Собираем всё до изменений: внутри запроса мир менять нельзя.
+        let mut best: Option<(u32, Entity, i32, u32, String)> = None;
+        for (e, (tag, hp, pos, touch, from, sid)) in self
+            .world
+            .query::<(&Tag, &Hp, &Pos, &Touch, &From, &SpawnId)>()
+            .iter()
+        {
+            if hp.cur <= 0 || touch.damage <= 0 || touch.ready > self.tick {
+                continue;
+            }
+            if !swept_touching(
+                hx,
+                hy,
+                from.x,
+                from.y,
+                pos.x,
+                pos.y,
+                self.limits.contact_radius,
+            ) {
+                continue;
+            }
+            let better = best
+                .as_ref()
+                .map(|(bsid, _, _, _, _)| sid.0 < *bsid)
+                .unwrap_or(true);
+            if better {
+                best = Some((sid.0, e, touch.damage, touch.every, tag.key.clone()));
+            }
+        }
+        let Some((_, attacker, damage, every, name)) = best else {
+            return Ok(());
+        };
+
+        // Кулдаун получает ТОЛЬКО выбранный: остальные не «копят» удар.
+        if let Ok(mut t) = self.world.get::<&mut Touch>(attacker) {
+            t.ready = self.tick.saturating_add(every.max(1));
+        }
+        let total = if self.limits.contact_damage_cap > 0 {
+            damage.min(self.limits.contact_damage_cap)
+        } else {
+            damage
+        };
+        self.contact_ready = self.tick.saturating_add(self.limits.contact_guard_ticks);
+
+        let Ok(mut hero) = self.world.get::<&mut Hp>(self.hero) else {
+            return Ok(());
+        };
+        hero.cur -= total;
+        let after = hero.cur;
+        drop(hero);
+        self.note(format!(
+            "тик {}: герой коснулся {name}, урон {total}, hp {after}",
+            self.tick
         ));
         self.events.push(Ev::Touch { damage: total, hp_after: after });
         if after <= 0 {
@@ -1951,10 +2068,13 @@ impl Battle {
                 };
                 let from = From { x: pos.x, y: pos.y };
                 let mind = Mind { brain: def.brain };
+                // SpawnId — детерминированный номер: контакт выбирает
+                // атакующего по нему, а не по порядку обхода hecs.
+                let sid = SpawnId(self.spawned_so_far);
                 if let Some(hit) = on_hit.clone() {
-                    self.world.spawn((pos, hp, mv, tag, touch, from, mind, hit));
+                    self.world.spawn((pos, hp, mv, tag, touch, from, mind, sid, hit));
                 } else {
-                    self.world.spawn((pos, hp, mv, tag, touch, from, mind));
+                    self.world.spawn((pos, hp, mv, tag, touch, from, mind, sid));
                 }
                 self.spawned_so_far += 1;
                 self.note(format!("волна {}: спавн {}", wave.key, def.key));
