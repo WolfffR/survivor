@@ -18,7 +18,7 @@ use crate::content::{Content, ModRef};
 use crate::sim::Battle;
 
 /// Версия формата сейва. Растёт, когда меняется смысл полей.
-pub const SAVE_SCHEMA: u32 = 4;
+pub const SAVE_SCHEMA: u32 = 5;
 
 #[derive(Debug)]
 pub struct SaveError {
@@ -42,6 +42,7 @@ fn e(field: &str, detail: impl Into<String>) -> SaveError {
 /// середину тика из сейва нельзя — сейв пишется на границе волны.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Save {
+    pub run_state: crate::sim::RunState,
     pub schema: u32,
     /// Моды и их версии, с которыми сейв записан. По алфавиту.
     pub mods: Vec<ModRef>,
@@ -87,6 +88,7 @@ impl Save {
         let (x, y) = b.hero_pos();
         Self {
             schema: SAVE_SCHEMA,
+            run_state:b.expedition_snapshot(),
             mods: Vec::new(),
             tick: b.tick(),
             hero_hp: b.hero_hp(),
@@ -116,6 +118,7 @@ impl Save {
     /// перевод между форматом файла и формой состояния живёт здесь.
     pub fn snapshot(&self) -> crate::sim::Snapshot {
         crate::sim::Snapshot {
+            run_state:self.run_state.clone(),
             tick: self.tick,
             hero_hp: self.hero_hp,
             hero_x: self.hero_x,
@@ -146,6 +149,7 @@ impl Save {
             .collect();
         serde_json::json!({
             "schema": self.schema,
+            "expedition":self.run_state,
             "mods": mods,
             "tick": self.tick,
             "hero": { "x": self.hero_x, "y": self.hero_y, "hp": self.hero_hp },
@@ -281,6 +285,10 @@ impl Save {
         };
         Ok(Self {
             schema,
+            run_state: if schema<5 {Default::default()} else {
+                serde_json::from_value(v["expedition"].clone())
+                    .map_err(|why|e("expedition",format!("повреждён забег: {why}")))?
+            },
             mods,
             tick: int("tick")? as u32,
             hero_hp: hind("hp")? as i32,

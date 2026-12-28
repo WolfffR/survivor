@@ -38,6 +38,9 @@ pub(super) fn effect_table() -> HashMap<&'static str, ApplyFn> {
     // заморозка по площади, мина на маршруте, цепь по плотной группе.
     m.insert("radial_freeze", apply_radial_freeze as ApplyFn);
     m.insert("drop_mine", apply_drop_mine as ApplyFn);
+    for shape in ["blast","halo","beam","cross","cone"] {
+        m.insert(shape, super::mastery::area as ApplyFn);
+    }
     m.insert("chain_hit", apply_chain_hit as ApplyFn);
     m
 }
@@ -51,6 +54,7 @@ pub(super) fn effect_table() -> HashMap<&'static str, ApplyFn> {
 fn apply_radial_freeze(battle: &mut Battle, _target: Entity, ef: &EffectSpec, spell: &str) {
     let (hx, hy) = battle.hero_pos();
     let radius = ef.radius; // радиус в МИРОВЫХ единицах, отдельное поле
+    battle.flash((hx,hy),radius);
     let freeze_ticks = ef.ticks.max(0) as u32;
     // Радиус в квадрат считаем в i128: координаты большие.
     let r2 = (radius as i128) * (radius as i128);
@@ -69,7 +73,7 @@ fn apply_radial_freeze(battle: &mut Battle, _target: Entity, ef: &EffectSpec, sp
     let mut killed = 0;
     for (e, _x, _y) in &hit {
         if let Ok(mut hp) = battle.world.get::<&mut Hp>(*e) {
-            hp.cur -= ef.amount;
+            hp.cur -= battle.damage(ef.amount);
             if hp.cur <= 0 {
                 killed += 1;
             }
@@ -117,7 +121,7 @@ fn apply_chain_hit(battle: &mut Battle, _target: Entity, ef: &EffectSpec, spell:
     let range = ef.radius;
     let mut hit: Vec<Entity> = Vec::new();
     let mut from = (hx, hy);
-    let mut dmg = ef.amount;
+    let mut dmg = battle.damage(ef.amount);
     for _ in 0..jumps {
         let r2 = (range as i128) * (range as i128);
         let mut best: Option<(i128, Entity, i32, i32)> = None;
@@ -149,6 +153,7 @@ fn apply_chain_hit(battle: &mut Battle, _target: Entity, ef: &EffectSpec, spell:
         if let Ok(mut hp) = battle.world.get::<&mut Hp>(e) {
             hp.cur -= dmg;
         }
+        battle.arc(from,(x,y));
         hit.push(e);
         from = (x, y);
         dmg = (dmg * 4) / 5; // каждый прыжок слабее
@@ -168,6 +173,10 @@ fn apply_chain_hit(battle: &mut Battle, _target: Entity, ef: &EffectSpec, spell:
 /// ключа в `dormant_spells` нет, и вызов тихо ничего не делает.
 fn apply_grant_spell(battle: &mut Battle, _target: Entity, ef: &EffectSpec, _spell: &str) {
     let key = ef.spell.clone();
+    if battle.rank(&key)>0 {
+        battle.raise_rank(&key);
+        return;
+    }
     let Some(spell) = battle.dormant_spells.remove(&key) else {
         return;
     };
@@ -181,7 +190,7 @@ fn apply_grant_spell(battle: &mut Battle, _target: Entity, ef: &EffectSpec, _spe
 
 fn apply_damage(battle: &mut Battle, target: Entity, ef: &EffectSpec, spell: &str) {
     let bonus = battle.bonus();
-    let amount = ef.amount + bonus;
+    let amount = battle.damage(ef.amount + bonus);
     let Ok(mut hp) = battle.world.get::<&mut Hp>(target) else { return };
     hp.cur -= amount;
     let after = hp.cur;

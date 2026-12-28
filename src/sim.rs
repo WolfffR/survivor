@@ -5,6 +5,10 @@ use hecs::{Entity, World};
 use crate::content::{Brain, BrainKind, Content, EffectSpec, EnemyDef, LevelDef, Spell, Trigger, Upgrade};
 use crate::rng::{sub_seed, Rng};
 
+mod expedition;
+mod mastery;
+pub use expedition::RunState;
+pub(crate) use mastery::{Trace,Shape};
 mod effects;
 mod input;
 mod query;
@@ -79,7 +83,7 @@ struct Move { base: i32, mul_milli: i32, until: u32 }
 /// не ходила в контент за определением на каждом тике.
 #[derive(Clone, Copy)]
 struct Mind { brain: Brain }
-struct Tag { key: String }
+struct Tag { key: String, radius: i32 }
 #[derive(Clone)]
 struct OnHit { key: String, spec: EffectSpec }
 struct Xp { value: i32 }
@@ -197,7 +201,9 @@ pub struct Battle {
     inventory: crate::items::Inventory,
     /// Сколько врагов убито за забег. Растёт на КАЖДОЕ убийство, даже без
     /// дропа: иначе номер сдвигается и сид перестаёт воспроизводиться.
-    kill_index: u64,
+    run_state: RunState,
+    viewport: (u32,u32),
+    traces: Vec<Trace>,
     /// Таблицы дропа из контента: нужны в бою, чтобы ролл не ходил в контент.
     loot_tables: std::collections::HashMap<String, crate::items::LootTable>,
     /// Определения предметов: что даёт один стак и сколько стаков максимум.
@@ -313,6 +319,7 @@ pub struct Battle {
 /// его обратно. Формат файла — дело `save`, форма состояния — дело `sim`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
+    pub run_state: RunState,
     pub tick: u32,
     pub hero_hp: i32,
     pub hero_x: i32,
@@ -410,7 +417,9 @@ impl Battle {
             extra_shots: 0,
             hero_hp_max: hero_hp,
             inventory: crate::items::Inventory::default(),
-            kill_index: 0,
+            run_state: RunState::default(),
+            viewport: (1080,1920),
+            traces: Vec::new(),
             loot_tables: content.loot,
             items: content.items,
             projectile_speed: 6,
@@ -528,7 +537,15 @@ impl Battle {
                 key: "save.waves".into(),
             });
         }
+        self.tick=snap.tick;
+        self.run_state=snap.run_state.clone();
         for (key, next) in &snap.spells {
+            if let Some(spell)=self.dormant_spells.remove(key){
+                self.spells.push(LiveSpell{spell,next:*next,shot_index:0});
+            }
+            if let Some((7,Some(i)))=self.run_state.ranks.get(key).copied() {
+                self.equip(key,i)?;
+            }
             let live = self
                 .spells
                 .iter_mut()
@@ -547,8 +564,7 @@ impl Battle {
         self.spawned_so_far = snap.spawned_so_far;
         self.chose = snap.chose;
         self.choice_index = snap.choice_serial;
-        self.pending = false;
-        self.offered.clear();
+        self.restore_expedition()?;
         self.offered_at_spawned = None;
         self.done = false;
 
@@ -620,10 +636,12 @@ impl Battle {
     fn step(&mut self) -> Result<(), PlayError> {
         // Пауза: тик стоит. Никакой очереди пропущенных тиков не существует —
         // после снятия паузы бой идёт с того же номера тика.
-        if self.paused {
+        if self.paused || (self.period()>0 && (self.done || self.pending)) {
             return Ok(());
         }
         self.tick += 1;
+        self.traces.retain(|t| t.end>self.tick);
+        self.begin_trial();
         self.spawn_due_waves()?;
         // Отложенные порции — ПОСЛЕ плановых: слоты освободил reap прошлого
         // тика, и голодная волна должна получить их первой.
@@ -634,7 +652,8 @@ impl Battle {
         self.fly_projectiles()?;
         self.fire_intervals()?;
         self.move_hero();
-        self.move_enemies();
+        if !self.hidden() { self.move_enemies(); }
+        self.explore()?;
         // Подбор ПЕРЕД reap: reap кладёт в мир предметы этого тика, и они
         // обязаны прожить кадр на земле. Подбор после reap поднимал их в
         // тот же тик — при убийстве «в упор» игрок предмета не видел.
@@ -646,11 +665,15 @@ impl Battle {
         // До reap — чтобы убитый взрывом враг попал в общий разбор и дал опыт.
         self.detonate_mines();
         self.reap()?;
-        self.apply_contact()?;
+        self.finish_trial();
+        if !self.hidden() { self.apply_contact()?; }
         if self.done {
             return Ok(());
         }
         self.collect_orbs()?;
+        if self.period()>0 && self.tick==self.limits.tick_hz.saturating_mul(2) {
+            self.pending_choices+=1;
+        }
         self.check_choice_from_xp();
         self.check_choice_timer();
         self.check_clear()?;
@@ -696,7 +719,8 @@ impl Battle {
             // Бонус отрицательный (add_interval: -5), поэтому интервал
             // уменьшается. Нижняя граница 1 тик: интервал 0 или отрицательный
             // повесил бы цикл (условие `tick >= next` стало бы истинным всегда).
-            let every = (base_every as i64 + self.interval_bonus as i64).max(1) as u32;
+            let floor = if self.period()>0 { (base_every/3).max(1) } else { 1 };
+            let every = (base_every as i64 + self.interval_bonus as i64).max(floor as i64) as u32;
             self.spells[idx].next = self.tick + every;
             let target = match cached {
                 Some(t) if self.is_alive(t) => t,
@@ -706,8 +730,22 @@ impl Battle {
                     t
                 }
             };
-            let effects = self.spells[idx].spell.effects.clone();
+            let mut effects = self.spells[idx].spell.effects.clone();
             let key = self.spells[idx].spell.key.clone();
+            let rank = self.rank(&key);
+            if rank>1 && self.spells[idx].spell.perks.len()==2 && rank<7 {
+                for ef in &mut effects {
+                    ef.amount = ef.amount.saturating_mul(100 + (rank as i32-1)*25)/100;
+                    ef.radius = ef.radius.saturating_mul(100 + (rank as i32-1)*6)/100;
+                }
+            }
+            if self.period()>0 {
+                for ef in &mut effects {
+                    if ef.kind!="damage" && ef.amount>0 && !ef.kind.starts_with("add_") {
+                        ef.amount=ef.amount.saturating_add(self.bonus());
+                    }
+                }
+            }
             match self.spells[idx].spell.projectile {
                 Some(pdef) => {
                     // Снаряд летит, урон будет при попадании. Направление —
@@ -717,6 +755,7 @@ impl Battle {
                         .filter(|e| e.kind == "damage")
                         .map(|e| e.amount)
                         .sum();
+                    let damage = if self.period()>0 { damage+self.bonus() } else {damage};
                     if damage > 0 {
                         // ДОПОЛНИТЕЛЬНЫЕ СНАРЯДЫ. `extra_shots` копился
                         // улучшением и не читался — «+снаряд» не давал ничего.
@@ -752,6 +791,7 @@ impl Battle {
     fn move_enemies(&mut self) {
         let tick = self.tick;
         let (hx, hy) = self.hero_pos();
+        let expedition=self.period()>0;
         for (_e, (pos, mv, from, mind)) in
             self.world.query_mut::<(&mut Pos, &Move, &mut From, &Mind)>()
         {
@@ -760,7 +800,18 @@ impl Battle {
             } else {
                 mv.base
             };
-            let (sx, sy) = brain_step(mind.brain, hx, hy, pos.x, pos.y, speed);
+            let (sx,sy)=if expedition && mind.brain.kind==BrainKind::Chase {
+                // На диагонали прежнее округление превращало скорость 1 в 0.
+                // Дробный шаг распределён по тикам.
+                let dx=hx-pos.x;
+                let dy=hy-pos.y;
+                let len=(dx as f32).hypot(dy as f32).max(1.);
+                let step=|d:i32| {
+                    let v=d as f32*(speed as f32/len).min(1.);
+                    (v*(tick%32+1) as f32).round() as i32-(v*(tick%32) as f32).round() as i32
+                };
+                (step(dx),step(dy))
+            } else {brain_step(mind.brain,hx,hy,pos.x,pos.y,speed)};
             // Запоминаем «откуда» ДО шага: контакт считается по отрезку пути.
             from.x = pos.x;
             from.y = pos.y;
@@ -793,3 +844,6 @@ impl Battle {
 
 
 }
+
+#[cfg(test)]
+mod expedition_tests;

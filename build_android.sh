@@ -6,12 +6,12 @@ NDK=${ANDROID_NDK_HOME:-/opt/android-ndk/android-ndk-r27c}
 TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
 API=28
 TARGET=aarch64-linux-android
-PROJ=/root/projects/survivor
+PROJ=$(cd "$(dirname "$0")" && pwd)
 
 [ -d "$NDK" ] || { echo "нет NDK в $NDK" >&2; exit 2; }
 [ -x "$TOOLCHAIN/aarch64-linux-android${API}-clang" ] || { echo "нет clang для API $API" >&2; exit 2; }
 
-export PATH="/root/.cargo/bin:$PATH"
+export PATH="$HOME/.cargo/bin:$PATH"
 export AR="$TOOLCHAIN/llvm-ar"
 export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android${API}-clang"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
@@ -82,7 +82,7 @@ JAVA_SRC="$PROJ/android/app/src/main/java/com/wolf/survivor/Native.java"
 SYMS=$(mktemp)
 "$TOOLCHAIN/llvm-readelf" --dyn-syms "$SO" | awk 'NF>7 {print $8}' | sed 's/@.*//' | sort -u > "$SYMS"
 MISSING=""
-for m in $(grep -oE 'native[[:space:]]+[^ (]+[[:space:]]+[A-Za-z0-9_]+[[:space:]]*\(' "$JAVA_SRC" \
+for m in $(grep -aoE 'native[[:space:]]+[^ (]+[[:space:]]+[A-Za-z0-9_]+[[:space:]]*\(' "$JAVA_SRC" \
            | sed -E 's/.*[[:space:]]([A-Za-z0-9_]+)[[:space:]]*\($/\1/'); do
     grep -qx "Java_com_wolf_survivor_Native_$m" "$SYMS" || MISSING="$MISSING $m"
 done

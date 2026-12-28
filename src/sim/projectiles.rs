@@ -175,8 +175,8 @@ impl Battle {
             // точку нельзя, иначе снаряд проходит мимо врага радиусом 14
             // при радиусе попадания 5 и «выстрел не наносит урона».
             // Радиус цели берём из того же Look, что и рисунок.
-            let radius = (self.look.shot_radius + self.look.enemy_radius).max(1);
-            for (e, (pos, hp)) in self.world.query::<(&Pos, &Hp)>().iter() {
+            for (e, (pos, hp, tag)) in self.world.query::<(&Pos, &Hp, &Tag)>().iter() {
+                let radius = (self.look.shot_radius + tag.radius).max(1);
                 // Герой тоже в Pos+Hp и стоит ровно на дуле: без этой проверки
                 // снаряд бьёт СТРЕЛКА на первом тике (t=0) и не летит вовсе.
                 if e == f.e || e == self.hero || hp.cur <= 0 {
@@ -195,6 +195,7 @@ impl Battle {
                 }
             }
 
+            let damage=self.damage(f.dmg);
             match best {
                 Some((_, target)) => {
                     // Присвоение и запись в журнал — РАЗНЫЕ заимствования:
@@ -202,7 +203,7 @@ impl Battle {
                     // блока `if let`, а `note()` берёт `&mut self` целиком.
                     // Поэтому забираем hp внутри блока, а журнал пишем после.
                     let after = if let Ok(mut hp) = self.world.get::<&mut Hp>(target) {
-                        hp.cur -= f.dmg;
+                        hp.cur -= damage;
                         Some(hp.cur)
                     } else {
                         None
@@ -211,12 +212,12 @@ impl Battle {
                         let name = self.name_of(target);
                         self.note(format!(
                             "тик {}: снаряд попал в {name}, урон {}, hp {after}",
-                            self.tick, f.dmg
+                            self.tick, damage
                         ));
                         self.events.push(Ev::Hit {
                             spell: "снаряд".into(),
                             target: name,
-                            damage: f.dmg,
+                            damage,
                             hp_after: after,
                         });
                     }

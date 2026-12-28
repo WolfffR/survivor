@@ -67,11 +67,17 @@ impl Battle {
             return;
         }
         let (sx, sy) = step_components(dx, dy, self.hero_speed);
+        let arena = self.arena();
         let Ok(mut pos) = self.world.get::<&mut Pos>(self.hero) else {
             return;
         };
         pos.x += sx;
         pos.y += sy;
+        if let Some((x,y,_))=arena {
+            let r=self.limits.arena_radius;
+            pos.x=pos.x.clamp(x-r,x+r);
+            pos.y=pos.y.clamp(y-r,y+r);
+        }
     }
 
     pub fn place_shot(&mut self, damage: i32) -> Result<(), PlayError> {
@@ -158,6 +164,7 @@ impl Battle {
                 key: key.into(),
             });
         }
+        if self.special_choice(key)? {return Ok(());}
         let effects = self
             .upgrades
             .get(key)
@@ -175,6 +182,10 @@ impl Battle {
         self.pending = false;
         self.offered.clear();
         self.chose = true;
+        if self.run_state.perk_for.is_some() {
+            self.offer(vec!["perk:0".into(),"perk:1".into()]);
+            return Ok(());
+        }
         // По зачистке — сразу следующая волна; по времени волны идут своим чередом.
         if !self.uses_time_waves() {
             self.advance()?;

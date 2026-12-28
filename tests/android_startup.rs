@@ -111,8 +111,10 @@ fn all_native_calls_the_activity_makes_are_present() {
         eprintln!("нет x86_64 .so, проверка символов пропущена");
         return;
     }
+    let ndk = std::env::var("ANDROID_NDK_HOME")
+        .unwrap_or_else(|_| "/opt/android-ndk/android-ndk-r27c".into());
     let out = std::process::Command::new(
-        "/opt/android-ndk/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf",
+        std::path::Path::new(&ndk).join("toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"),
     )
     .args(["--dyn-syms", so.to_str().unwrap()])
     .output()

@@ -263,7 +263,7 @@ fn the_same_binary_plays_another_class_from_another_json() {
     // Класс задаёт стартовый набор заклинаний, поэтому в логе боя видно
     // РАЗНЫЕ имена: core:bolt у мага и core:spark у стрелка. Если бы класс
     // был зашит в код, оба прогона дали бы одно и то же.
-    let bin = std::env::var("CARGO_BIN_EXE_survivor").expect("нет бинарника теста");
+    let bin = env!("CARGO_BIN_EXE_survivor");
     let run = |name: &str, class: &str| -> String {
         let d = scratch(name);
         fs::write(

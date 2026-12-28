@@ -202,7 +202,11 @@ pub extern "system" fn Java_com_wolf_survivor_Native_hud(
     _class: jclass,
     out: jintArray,
 ) -> jint {
-    unsafe { write_ints(env, out, 7, |p| ffi::survivor_hud(p, 7)) }
+    unsafe {
+        if out.is_null() || env.is_null() { return 2; }
+        let size=if ((**env).v1_1.GetArrayLength)(env,out)>=16 {16}else{7};
+        write_ints(env,out,size,|p|ffi::survivor_hud(p,size as u32))
+    }
 }
 
 /// Инвентарь строкой `ключ:стаки\0...\0`. Тот же контракт, что у меню:

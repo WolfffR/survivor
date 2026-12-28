@@ -323,6 +323,10 @@ pub extern "C" fn survivor_hud(out: *mut i32, cap: u32) -> i32 {
         *out.add(4) = level as i32;
         *out.add(5) = b.tick() as i32;
         *out.add(6) = b.living_count() as i32;
+        // Старый клиент по-прежнему получает ровно семь чисел.
+        if cap>=16 {
+            for (i,n) in b.expedition_hud().into_iter().enumerate(){ *out.add(i+7)=n; }
+        }
     }
     0
 }

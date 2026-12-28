@@ -26,6 +26,11 @@ pub const EFFECT_KINDS: &[&str] = &[
     "radial_freeze",
     "drop_mine",
     "chain_hit",
+    "blast",
+    "beam",
+    "cross",
+    "halo",
+    "cone",
 ];
 pub const DEFAULT_HERO_HP: i32 = 100;
 
@@ -135,6 +140,11 @@ pub const EFFECT_RULES: &[EffectRule] = &[
     // Площадным магиям нужен УРОН и РАДИУС; factor (доля 0..1) им не нужен.
     EffectRule { kind: "radial_freeze", needs_amount: true, needs_factor: false },
     EffectRule { kind: "drop_mine", needs_amount: true, needs_factor: false },
+    EffectRule { kind: "blast", needs_amount: true, needs_factor: false },
+    EffectRule { kind: "beam", needs_amount: true, needs_factor: false },
+    EffectRule { kind: "cross", needs_amount: true, needs_factor: false },
+    EffectRule { kind: "halo", needs_amount: true, needs_factor: false },
+    EffectRule { kind: "cone", needs_amount: true, needs_factor: false },
     EffectRule { kind: "chain_hit", needs_amount: true, needs_factor: false },
 ];
 
@@ -205,7 +215,7 @@ impl EffectSpec {
             "add_speed" | "speed" | "move_speed" => "скорость",
             "add_hp" | "hp" | "max_hp" => "здоровье",
             "add_radius" | "radius" | "shot_radius" => "размер выстрела",
-            "add_interval" | "interval" | "fire_interval" => "скорострельность",
+            "add_interval" | "interval" | "fire_interval" => "интервал атаки (тики)",
             "add_shots" | "count" | "shots" => "снаряды",
             other => other,
         };
@@ -232,7 +242,16 @@ pub enum Trigger {
 }
 
 #[derive(Clone, Debug)]
+pub struct Perk {
+    pub name: String,
+    pub every: u32,
+    pub effects: Vec<EffectSpec>,
+}
+
+#[derive(Clone, Debug)]
 pub struct Spell {
+    pub name: String,
+    pub perks: Vec<Perk>,
     pub key: String,
     pub file: String,
     pub trigger: Trigger,
@@ -256,6 +275,7 @@ pub struct ProjectileDef {
 
 #[derive(Clone, Debug)]
 pub struct EnemyDef {
+    pub radius: Option<i32>,
     pub key: String,
     pub file: String,
     pub hp: i32,
@@ -285,6 +305,8 @@ pub struct Spawn {
 
 #[derive(Clone, Debug)]
 pub struct Wave {
+    pub deadline: bool,
+    pub repeat: bool,
     pub key: String,
     pub file: String,
     pub spawns: Vec<Spawn>,
@@ -555,6 +577,11 @@ impl Default for Look {
 /// мод может переопределить любое из этих чисел.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
+    pub deadline_seconds: u32,
+    pub deadline_kills: u32,
+    pub arena_radius: i32,
+    pub orb_chance: u32,
+    pub orb_xp_percent: u32,
     /// Радиус подбора орбов.
     pub pickup_radius: i32,
     /// Порог касания врага.
@@ -604,6 +631,11 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
+            deadline_seconds: 0,
+            deadline_kills: 3500,
+            arena_radius: 280,
+            orb_chance: 100,
+            orb_xp_percent: 100,
             pickup_radius: 100_000,
             contact_radius: 1_000,
             max_alive: 128,
@@ -733,7 +765,7 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
                         let n = v.as_i64().ok_or_else(|| {
                             err(file, concat!("limits.", $name), "должно быть целым")
                         })?;
-                        if n < $min {
+                        if n < $min || n > <$ty>::MAX as i64 {
                             return Err(err(
                                 file,
                                 concat!("limits.", $name),
@@ -743,6 +775,14 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
                         limits.$field = n as $ty;
                     }
                 };
+            }
+            lim!("deadline_seconds", deadline_seconds, u32, 1);
+            lim!("deadline_kills", deadline_kills, u32, 1);
+            lim!("arena_radius", arena_radius, i32, 1);
+            lim!("orb_chance", orb_chance, u32, 0);
+            lim!("orb_xp_percent", orb_xp_percent, u32, 0);
+            if limits.orb_chance > 100 || limits.orb_xp_percent > 100 {
+                return Err(err(file, "limits.orb", "процент вне 0..100"));
             }
             lim!("pickup_radius", pickup_radius, i32, 0);
             lim!("contact_radius", contact_radius, i32, 0);
@@ -1006,6 +1046,9 @@ pub fn load_dirs(dirs: &[&Path]) -> Result<Content, LoadError> {
         }
     }
 
+    if limits.deadline_seconds > 0 && waves.iter().filter(|w| w.deadline).count() != 1 {
+        return Err(err("waves", "deadline", "нужна одна волна испытания"));
+    }
     let enemy_keys: HashMap<String, String> = enemies
         .iter()
         .map(|(k, (_d, f))| (k.clone(), f.clone()))

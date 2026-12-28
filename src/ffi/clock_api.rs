@@ -24,7 +24,7 @@ pub extern "C" fn survivor_clock_advance(frame_ms: u32, out_tick: *mut u32) -> i
     // «снял паузу — бой догнал минуту» получается молча.
     let paused = match BATTLE.lock() {
         Ok(g) => match g.as_ref() {
-            Some(b) => b.paused(),
+            Some(b) => b.paused() || b.awaiting_choice(),
             None => return 19,
         },
         Err(_) => return 8,

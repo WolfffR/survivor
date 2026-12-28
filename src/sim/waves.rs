@@ -25,7 +25,15 @@ impl Battle {
         for (i, w) in self.waves.iter().enumerate() {
             let Some(at) = w.at else { continue };
             let fired = self.fired.get(i).copied().unwrap_or(0);
-            if fired >= w.bursts {
+            if w.deadline || w.repeat {
+                if w.deadline == self.arena().is_some() && self.tick >= at
+                    && (self.tick-at)%w.every.unwrap()==0 && self.spawn_queue.is_empty()
+                    && self.living_count()<self.limits.max_alive as usize {
+                    due.push(i);
+                }
+                continue;
+            }
+            if self.arena().is_some() || fired >= w.bursts {
                 continue;
             }
             let every = w.every.unwrap_or(0) as u64;
@@ -142,14 +150,18 @@ impl Battle {
                     continue;
                 }
                 if room == 0 {
+                    if wave.repeat || wave.deadline {return Ok(false);}
                     // Пул полон. Остаток порции — в очередь, а не в ошибку.
                     self.spawn_queue.push_back((index, burst, n - 1));
                     return Ok(false);
                 }
                 room -= 1;
-                let hp = Hp { cur: def.hp };
+                let hp = Hp { cur: if wave.deadline {
+                    let cycle=self.tick/self.period().max(1);
+                    def.hp.saturating_mul(3+cycle.min(8) as i32)/3
+                } else {def.hp} };
                 let mv = Move { base: def.speed, mul_milli: 1000, until: 0 };
-                let tag = Tag { key: def.key.clone() };
+                let tag = Tag { key: def.key.clone(), radius: def.radius.unwrap_or(self.look.enemy_radius) };
                 let touch = Touch {
                     damage: def.damage,
                     every: def.contact_every.max(1),
@@ -207,6 +219,12 @@ impl Battle {
         if self.pending || self.done || self.upgrades.is_empty() {
             return;
         }
+        if self.run_state.chests>0 {
+            self.run_state.chests-=1;
+            self.run_state.chest_menu=true;
+            self.offer(vec!["chest:heart".into(),"chest:fang".into(),"chest:star".into()]);
+            return;
+        }
         if self.pending_choices == 0 {
             return;
         }
@@ -234,6 +252,7 @@ impl Battle {
         if self.pending || self.done {
             return Ok(());
         }
+        if self.period()>0 { return Ok(()); }
         if self.uses_time_waves() {
             return self.check_time_done();
         }
@@ -350,6 +369,16 @@ impl Battle {
     pub(super) fn open_choice(&mut self) {
         let mut pool: Vec<String> = self.upgrades.keys().cloned().collect();
         pool.sort();
+        pool.retain(|key|self.granted(key).is_none_or(|s| self.rank(s)<7));
+        if self.period()>0 {
+            let projectile=self.spells.iter().any(|l|l.spell.projectile.is_some());
+            pool.retain(|key|self.upgrades[key].effects.iter().all(|e|match e.kind.as_str(){
+                "add_shots"=>projectile && self.extra_shots<8,
+                "add_radius"=>projectile && self.look.shot_radius<80,
+                "add_interval"=>self.interval_bonus> -30,
+                _=>true,
+            }));
+        }
         if pool.is_empty() {
             return;
         }
@@ -360,7 +389,22 @@ impl Battle {
             let j = i + (rng.next_u64() % (pool.len() - i) as u64) as usize;
             pool.swap(i, j);
         }
-        let options: Vec<String> = pool.into_iter().take(want).collect();
+        // Одна позиция для уже изученной школы, чтобы было реально дойти до VII.
+        if self.period()>0 {
+            let known:Vec<_>=pool.iter().enumerate().filter(|(_,key)|self.granted(key).is_some_and(|s|self.rank(s)>0)).map(|(i,_)|i).collect();
+            if !known.is_empty() {
+                pool.swap(0,known[rng.next_u64() as usize%known.len()]);
+            }
+            if want>=2 {
+                if let Some(i)=pool.iter().enumerate().skip(1).find(|(_,key)|self.granted(key).is_some_and(|s|self.rank(s)==0)).map(|v|v.0) {
+                    pool.swap(1,i);
+                }
+            }
+        }
+        self.offer(pool.into_iter().take(want).collect());
+    }
+
+    pub(super) fn offer(&mut self, options:Vec<String>) {
 
         self.pending = true;
         self.offered = options.clone();

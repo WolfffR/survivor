@@ -25,7 +25,7 @@ impl Battle {
         // Лучший атакующий = минимальный SpawnId среди готовых и касающихся.
         // Собираем всё до изменений: внутри запроса мир менять нельзя.
         // Радиусы ТЕЛ, а не контактный порог: касание — это касание.
-        let r_body = self.body_radius();
+
         let mut best: Option<(u32, Entity, i32, u32, String)> = None;
         // `From` в запросе больше НЕ нужен: касание считается по конечной
         // позиции. Отрезок пути давал урон от врага, который уже ушёл.
@@ -37,7 +37,7 @@ impl Battle {
             if hp.cur <= 0 || touch.damage <= 0 || touch.ready > self.tick {
                 continue;
             }
-            if !Self::swept_bodies_overlap(hx, hy, from.x, from.y, pos.x, pos.y, r_body) {
+            if !Self::swept_bodies_overlap(hx, hy, from.x, from.y, pos.x, pos.y, self.look.hero_radius + tag.radius) {
                 continue;
             }
             let better = best
@@ -56,12 +56,15 @@ impl Battle {
         if let Ok(mut t) = self.world.get::<&mut Touch>(attacker) {
             t.ready = self.tick.saturating_add(every.max(1));
         }
-        let total = if self.limits.contact_damage_cap > 0 {
+        let total = if self.arena().is_some() {
+            damage
+        } else if self.limits.contact_damage_cap > 0 {
             damage.min(self.limits.contact_damage_cap)
         } else {
             damage
         };
-        self.contact_ready = self.tick.saturating_add(self.limits.contact_guard_ticks);
+        let guard=if self.arena().is_some(){(self.limits.contact_guard_ticks/2).max(1)}else{self.limits.contact_guard_ticks};
+        self.contact_ready = self.tick.saturating_add(guard);
 
         let Ok(mut hero) = self.world.get::<&mut Hp>(self.hero) else {
             return Ok(());
@@ -89,7 +92,7 @@ impl Battle {
     /// контент сюда не попадает — у него отсрочка задана числом.
     pub(super) fn apply_contact_legacy(&mut self) -> Result<(), PlayError> {
         let (hx, hy) = self.hero_pos();
-        let r_body = self.body_radius();
+
         let mut total = 0i32;
         let mut names: Vec<String> = Vec::new();
         // Сначала собрать ударивших: внутри запроса нельзя менять мир.
@@ -111,7 +114,7 @@ impl Battle {
                     from.y,
                     pos.x,
                     pos.y,
-                    r_body,
+                    self.look.hero_radius + tag.radius,
                 )
             {
                 total += touch.damage;
@@ -218,6 +221,7 @@ impl Battle {
             .map(|(e, s)| (e, s.damage, s.target))
             .collect();
         for (shot, damage, target) in pending {
+            let damage=self.damage(damage);
             // То же, что в полёте снаряда: hp забираем внутри блока, журнал
             // пишем после — иначе `note()` конфликтует с займом `self.world`.
             let after = if let Ok(mut hp) = self.world.get::<&mut Hp>(target) {

@@ -23,6 +23,7 @@ pub extern "C" fn survivor_draw(tick: u32, width: u32, height: u32) -> i32 {
     // он стоит на паузе сам (тик не растёт), и повторный вызов безопасен:
     // кадр нужен под меню, иначе экран замирает в момент выбора — ровно то,
     // что владелец называл зависанием.
+    battle.set_viewport(width,height);
     if let Err(e) = battle.run(tick, None) {
         if !battle.awaiting_choice() {
             return 6;
@@ -74,6 +75,7 @@ pub extern "C" fn survivor_render_rgb(
     // он стоит на паузе сам (тик не растёт), и повторный вызов безопасен:
     // кадр нужен под меню, иначе экран замирает в момент выбора — ровно то,
     // что владелец называл зависанием.
+    battle.set_viewport(width,height);
     if let Err(e) = battle.run(tick, None) {
         if !battle.awaiting_choice() {
             return 6;
@@ -140,6 +142,7 @@ pub extern "C" fn survivor_draw_argb(
     // кадр обязан быть нарисован: иначе игра выглядит мёртвой (логи: tick 61).
     // Откат тика назад НЕ делаем (Опус): бой и так стоит, а откат путает
     // счётчик и время.
+    battle.set_viewport(width,height);
     match battle.run(tick, None) {
         Ok(_) => {}
         Err(_) => {
@@ -243,6 +246,7 @@ pub extern "C" fn survivor_render_frame(
     // кадр обязан быть нарисован: иначе игра выглядит мёртвой (логи: tick 61).
     // Откат тика назад НЕ делаем (Опус): бой и так стоит, а откат путает
     // счётчик и время.
+    battle.set_viewport(width,height);
     match battle.run(tick, None) {
         Ok(_) => {}
         Err(_) => {
@@ -308,6 +312,7 @@ pub extern "C" fn survivor_draw_rgb565(
     // он стоит на паузе сам (тик не растёт), и повторный вызов безопасен:
     // кадр нужен под меню, иначе экран замирает в момент выбора — ровно то,
     // что владелец называл зависанием.
+    battle.set_viewport(width,height);
     if let Err(e) = battle.run(tick, None) {
         if !battle.awaiting_choice() {
             return 6;

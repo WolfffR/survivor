@@ -3,6 +3,7 @@
 //! Никакого окна, GPU и Android: состояние мира -> растровое изображение -> PNG.
 //! Рендерер только читает состояние боя, игровой логики здесь нет.
 
+mod ink;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
@@ -332,6 +333,10 @@ impl Frame {
         // На столкновения это не влияет — они считаются в мировых единицах.
         let look = battle.look();
         self.reuse_with_bg(width, height, look.bg);
+        if battle.limits().deadline_seconds>0 {
+            ink::paint(battle,cam,width,height,override_x,|y,a,b,c|self.hline(y,a,b,c));
+            return;
+        }
         // Сетка ДО объектов: она фон, а не поверхность.
         self.grid(cam, width, height, look.grid_step, look.grid_color);
         let (hx, hy) = battle.hero_pos();
@@ -509,6 +514,11 @@ impl Frame {
 
         // 2. Сетка в мировых координатах — тем же правилом, что и в RGB8-пути:
         // шаг пересчитывается под масштаб, чтобы не залить экран линиями.
+        if battle.limits().deadline_seconds>0 {
+            ink::paint(battle,cam,width,height,override_x,|y,a,b,c| {
+                if y<hh as i32 { hline565(buf,st,w,y,a,b,rgb565_of(c)); }
+            });
+        } else {
         if look.grid_step != 0 {
             let half_w = (width as f32 / 2.0) / cam.scale;
             let half_h = (height as f32 / 2.0) / cam.scale;
@@ -654,6 +664,7 @@ impl Frame {
             disc565(buf, st, w, hh, px, py, look.shot_radius, shot);
         }
 
+        }
         // ДЖОЙСТИК — ПОСЛЕДНИМ слоем: он поверх мира, но не часть его.
         // Рисуется только когда палец на экране, поэтому на кадр без
         // касания не стоит ничего. Обод + ручка, как в ответе Опуса:

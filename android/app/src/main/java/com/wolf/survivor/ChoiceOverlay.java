@@ -3,77 +3,92 @@ package com.wolf.survivor;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 
-/**
- * Меню выбора улучшения — на Canvas поверх кадра (Опус: так проще, чем
- * рисовать текст в Rust-буфере, и правила выбора всё равно остаются в Rust).
- *
- * Ключи приходят из Rust, подписи тоже. Здесь только раскладка и попадание
- * пальца в строку: тест на это — «тап по строке даёт нужный номер и ключ».
- */
+/** Карточки рисуются в тех же координатах, в которых обрабатывается касание. */
 final class ChoiceOverlay {
+    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private volatile RectF[] hits = new RectF[0];
+    private static final int IVORY = 0xfff1e7ce;
 
-    /** Высота строки в пикселях — под палец, не под мышь. */
-    private static final float ROW_H = 150f;
-    private static final float MARGIN = 40f;
-
-    private final Paint dim = new Paint();
-    private final Paint row = new Paint();
-    private final Paint rowEdge = new Paint();
-    private final Paint title = new Paint();
-    private final Paint label = new Paint();
-
-    private RectF[] hits = new RectF[0];
-
-    ChoiceOverlay() {
-        dim.setColor(0xB0000000);
-        row.setColor(0xFF23252E);
-        rowEdge.setColor(0xFF4A90D9);
-        rowEdge.setStyle(Paint.Style.STROKE);
-        rowEdge.setStrokeWidth(4f);
-        title.setColor(0xFFFFFFFF);
-        title.setTextSize(52f);
-        title.setAntiAlias(true);
-        label.setColor(0xFFE8E8F0);
-        label.setTextSize(44f);
-        label.setAntiAlias(true);
+    private void text(Canvas c, String s, float x, float y, float size,
+                      float max, int color, boolean bold) {
+        p.setColor(color);
+        p.setTypeface(bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        p.setTextSize(size);
+        float len = p.measureText(s);
+        if (len > max) p.setTextSize(size * max / len);
+        c.drawText(s, x, y, p);
     }
 
-    /**
-     * Нарисовать меню. Возвращает прямоугольники строк — по ним же ловится
-     * тап, чтобы раскладка и попадание не разъезжались.
-     */
-    RectF[] draw(Canvas canvas, ChoiceMenu menu, int w, int h) {
-        if (menu == null || menu.isEmpty()) {
+    private void brush(Canvas c, float x, float y, float w, float u, int color) {
+        p.setColor(color);
+        for (int i = 0; i < 5; i++) {
+            p.setStrokeWidth(u * (i == 2 ? 3 : 1));
+            c.drawLine(x + (i % 3) * u * 7, y + i * u,
+                    x + w - i * u * 3, y + (i - 3) * u, p);
+        }
+    }
+
+    RectF[] draw(Canvas c, ChoiceMenu m, int w, int h) {
+        if (m == null || m.isEmpty()) {
             hits = new RectF[0];
             return hits;
         }
-        canvas.drawRect(0, 0, w, h, dim);
-        canvas.drawText("Выбери улучшение", MARGIN, MARGIN + 60, title);
-
-        int n = menu.keys.length;
-        float top = MARGIN + 110;
+        boolean chest = m.keys[0].startsWith("chest:");
+        boolean perk = m.keys[0].startsWith("perk:");
+        int accent = chest ? 0xffffbf58 : perk ? 0xffc39af7 : 0xff73dfcb;
+        int panel = chest ? 0xff33271c : perk ? 0xff272135 : 0xff192a2b;
+        int n = m.keys.length;
+        float u = Math.min(w / 360f, h / (230f + n * 79f));
+        float left = (w - 312 * u) / 2;
+        float top = (h - n * 79 * u) / 2 + 38 * u;
+        c.drawColor(0xd907090e);
+        text(c, chest ? "ТРОФЕЙ" : perk ? "МАГИЯ   /   VII" : "РАЗВИТИЕ",
+                left, top - 69*u, 11*u, 300*u, accent, true);
+        text(c, chest ? "Сундук открыт" : perk ? "Выбери перк" : "Выбери улучшение",
+                left, top - 34*u, 28*u, 312*u, IVORY, true);
+        brush(c, left, top - 17*u, 312*u, u, accent);
         RectF[] out = new RectF[n];
-        for (int i = 0; i < n; i++) {
-            RectF r = new RectF(MARGIN, top + i * ROW_H, w - MARGIN, top + i * ROW_H + ROW_H - 24);
-            canvas.drawRoundRect(r, 20f, 20f, row);
-            canvas.drawRoundRect(r, 20f, 20f, rowEdge);
-            canvas.drawText((i + 1) + ". " + menu.labels[i], r.left + 32, r.centerY() + 16, label);
-            out[i] = r;
+        for (int i=0; i<n; i++) {
+            float y=top + i*79*u;
+            RectF r = new RectF(left,y,w-left,y+69*u);
+            out[i]=r;
+            p.setColor(panel);
+            c.drawRect(r,p);
+            p.setColor(accent);
+            p.setStrokeWidth(2*u);
+            float x=left+26*u, mid=y+34*u;
+            if (chest) {
+                c.drawRect(x-11*u,mid-7*u,x+11*u,mid+8*u,p);
+                p.setColor(panel);
+                c.drawLine(x-11*u,mid-u,x+11*u,mid-u,p);
+                c.drawLine(x,mid-2*u,x,mid+4*u,p);
+            } else {
+                for (int side : new int[]{-1,1}) {
+                    c.drawLine(x,mid-14*u,x+side*10*u,mid,p);
+                    c.drawLine(x+side*10*u,mid,x,mid+14*u,p);
+                }
+                if (perk) c.drawLine(x-13*u,mid+10*u,x+13*u,mid-10*u,p);
+                else c.drawCircle(x,mid,3*u,p);
+            }
+            int split=m.labels[i].indexOf('|');
+            String a=split<0?m.labels[i]:m.labels[i].substring(0,split);
+            String b=split<0?"Усиление героя":m.labels[i].substring(split+1);
+            text(c,a,left+51*u,y+29*u,17*u,248*u,IVORY,true);
+            text(c,b,left+51*u,y+51*u,13*u,248*u,accent,false);
+            brush(c,left,y+68*u,66*u,0.55f*u,accent);
         }
-        hits = out;
+        text(c, chest ? "Забери одну реликвию" : perk ? "Выбор действует до конца забега" : "На VII уровне откроются два перка",
+                left,top+(n*79+14)*u,12*u,312*u,0xffb7b2a7,false);
+        hits=out;
         return out;
     }
 
-    /** Номер строки под пальцем или -1. */
     int hitTest(float x, float y) {
-        for (int i = 0; i < hits.length; i++) {
-            if (hits[i] != null && hits[i].contains(x, y)) return i;
-        }
+        RectF[] current=hits;
+        for (int i=0;i<current.length;i++) if (current[i].contains(x,y)) return i;
         return -1;
     }
-
-    boolean isActive() {
-        return hits.length > 0;
-    }
+    boolean isActive() {return hits.length>0;}
 }

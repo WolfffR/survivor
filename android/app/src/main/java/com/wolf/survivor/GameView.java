@@ -411,13 +411,13 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
             // Меню выбора: пока оно есть, бой стоит, а пальцем надо попасть
             // в строку. Рисуем после кадра, в том же Canvas.
             refreshMenu();
-            overlay.draw(canvas, menu, w, h);
             if (runOver) {
                 drawDeathScreen(canvas);
             } else {
                 drawHud(canvas);
             }
-            drawUpdateButton(canvas);
+            if (getContext().getPackageName().equals("com.wolf.survivor")) drawUpdateButton(canvas);
+            if (!runOver) overlay.draw(canvas, menu, w, h);
             // Отметка кадра ОБЯЗАНА быть здесь: без неё сторож считает игру
             // зависшей, даже когда кадры идут. Именно это и было в логах
             // телефона — «нет кадра 3208 мс» при работающем цикле.
@@ -472,7 +472,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
             case MotionEvent.ACTION_DOWN:
                 // Угол — кнопка обновления, а не стик: иначе тап по ней
                 // уводил бы героя вправо-вверх.
-                if (e.getX() > getWidth() - UPDATE_BTN && e.getY() < UPDATE_BTN) {
+                if (getContext().getPackageName().equals("com.wolf.survivor") && e.getX() > getWidth() - UPDATE_BTN && e.getY() < UPDATE_BTN) {
                     checkUpdate();
                     return true;
                 }
@@ -571,7 +571,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
     /** Статус обновления отдельной строкой: версия остаётся видимой. */
     // ── HUD ──────────────────────────────────────────────────────────────
     /** Массив состояния для HUD: hp, hp_max, xp, xp_next, level, tick, enemies. */
-    private final int[] hudBuf = new int[7];
+    private final int[] hudBuf = new int[16];
     /** Бой окончен: рисовать экран смерти вместо молчания. */
     private volatile boolean runOver;
     /**
@@ -640,7 +640,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
 
         barBg.setColor(0x99000000);
         barHp.setColor(0xFFE05252);   // цвет врага: связь «опасность»
-        barXp.setColor(0xFF4FC3F7);   // цвет героя: связь «свой прогресс»
+        barXp.setColor(0xFF73DFCB);   // цвет героя: связь «свой прогресс»
         hudReady = true;
     }
 
@@ -688,7 +688,7 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
             }
             String entry = new String(invBuf, start, i - start,
                     java.nio.charset.StandardCharsets.UTF_8);
-            int colon = entry.indexOf(':');
+            int colon = entry.lastIndexOf(':');
             if (colon > 0) {
                 String key = entry.substring(0, colon);
                 // Хвост после ':' в ключе — имя предмета автора мода.
@@ -697,6 +697,9 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
                 if (sb.length() > 0) {
                     sb.append("   ");
                 }
+                if (name.equals("heart")) name="Сердце";
+                if (name.equals("stone")) name="Камень";
+                if (name.equals("eye")) name="Глаз";
                 sb.append(name).append(" x").append(entry.substring(colon + 1));
             }
             start = i + 1;
@@ -757,78 +760,52 @@ public class GameView extends SurfaceView implements SurfaceHolder.Callback, Run
             runOver = true;
         }
         initHudPaints();
-        int hp = hudBuf[0];
-        int hpMax = Math.max(1, hudBuf[1]);
-        int xp = hudBuf[2];
-        int xpNext = Math.max(1, hudBuf[3]);
-        int level = hudBuf[4];
-        int tick = hudBuf[5];
-        if (hpMax > hpMaxSeen) {
-            hpMaxSeen = hpMax;
-        }
+        float w=getWidth(), u=w/360f;
+        int hp=hudBuf[0], level=hudBuf[4], secs=hudBuf[5]/60;
+        hpMaxSeen=Math.max(hpMaxSeen,hudBuf[1]);
+        float health=Math.max(0,Math.min(1,hp/(float)hpMaxSeen));
+        float xp=(hudBuf[2]+hudBuf[15]/100f-hudBuf[14])/Math.max(1,hudBuf[3]-hudBuf[14]);
+        canvas.save();
+        canvas.scale(u,u);
+        canvas.drawRect(0,0,360,114,barBg);
+        hudPaint.setTextSize(13);
+        hudPaint.setColor(0xfff1e7ce);
+        canvas.drawText(hp+" / "+hpMaxSeen,12,39,hudPaint);
+        canvas.drawText("УР. "+level,165,39,hudPaint);
+        canvas.drawText(secs/60+":"+(secs%60<10?"0":"")+secs%60,239,39,hudPaint);
+        canvas.drawRect(12,46,348,54,barBg);
+        canvas.drawRect(12,46,12+336*health,54,barHp);
+        canvas.drawRect(12,57,12+336*Math.min(1,xp),60,barXp);
+        boolean trial=hudBuf[7]>=0;
+        hudPaint.setColor(trial?0xffff856e:0xffe6c691);
+        canvas.drawText(trial?"ДЕДЛАЙН    "+hudBuf[7]+" / "+hudBuf[8]:
+                "До дедлайна   "+hudBuf[9]+" с",12,80,hudPaint);
+        if (trial) canvas.drawRect(12,84,12+336f*hudBuf[7]/hudBuf[8],86,barHp);
+        if (hudBuf[10]>0) canvas.drawText("×2  "+hudBuf[10]+" с",205,80,hudPaint);
+        if (hudBuf[11]>0) canvas.drawText("Тень  "+hudBuf[11]+" с",269,80,hudPaint);
+        hudPaint.setTextSize(11);
+        hudPaint.setColor(0xffb6bec3);
         refreshInventory();
-
-        float w = getWidth();
-        float barW = w * 0.42f;
-        float x0 = 20f;
-        // Верхняя зона занята версией и кнопкой обновления — начинаем ниже.
-        float y0 = 108f;
-        float barH = 26f;
-
-        // ── здоровье ──
-        canvas.drawRoundRect(x0 - 4, y0 - 4, x0 + barW + 4, y0 + barH + 4, 8f, 8f, barBg);
-        float hpFrac = Math.max(0f, Math.min(1f, (float) hp / (float) hpMaxSeen));
-        if (hpFrac > 0f) {
-            canvas.drawRoundRect(x0, y0, x0 + barW * hpFrac, y0 + barH, 6f, 6f, barHp);
+        if (!invText.isEmpty()) canvas.drawText(invText,12,103,hudPaint);
+        String msg="";
+        if (hudBuf[13]>=0) msg="Исследование   "+hudBuf[13]+"%";
+        else if (hudBuf[12]>0 && hudBuf[12]<NOTICES.length) msg=NOTICES[hudBuf[12]];
+        else if (secs<11) msg="Подойди к руинам и задержись на секунду";
+        if (!msg.isEmpty()) {
+            hudPaint.setColor(0xfff1e7ce);
+            hudPaint.setTextSize(13);
+            canvas.drawRect(12,122,348,152,barBg);
+            canvas.drawText(msg,180-hudPaint.measureText(msg)/2,142,hudPaint);
         }
-        canvas.drawText(hp + "/" + hpMaxSeen, x0 + 10, y0 + barH - 7, hudPaint);
-
-        // ── опыт: от предыдущего порога к следующему, чтобы полоса не
-        //    прыгала на 0 в момент уровня ──
-        float y1 = y0 + barH + 12f;
-        int xpPrev = 0;
-        // Порог предыдущей ступени узнаём из самой шкалы: next — абсолютный.
-        // Если полоса всегда 0..next, на первом уровне она честно растёт.
-        if (level > 0) {
-            xpPrev = 0; // предыдущий порог не отдан наружу — растём от нуля
-        }
-        float xpFrac = xpNext > xpPrev
-                ? Math.max(0f, Math.min(1f, (float) (xp - xpPrev) / (float) (xpNext - xpPrev)))
-                : 0f;
-        float xpH = 12f;
-        canvas.drawRoundRect(x0 - 4, y1 - 4, x0 + barW + 4, y1 + xpH + 4, 6f, 6f, barBg);
-        if (xpFrac > 0f) {
-            canvas.drawRoundRect(x0, y1, x0 + barW * xpFrac, y1 + xpH, 4f, 4f, barXp);
-        }
-
-        // ── предметы строкой под полосами ──
-        // Ключи `mod:id` игроку показывать нельзя, поэтому выводим только
-        // последнюю часть ключа и число стаков: «stone x3». Полный ключ нужен
-        // модам, а не человеку.
-        if (invText.length() > 0) {
-            hudPaint.setTextSize(28f);
-            canvas.drawText(invText, x0, y1 + xpH + 40f, hudPaint);
-            hudPaint.setTextSize(34f);
-        }
-
-        // ── уровень и время справа ──
-        String lvl = "ур. " + level;
-        float lvW = hudPaint.measureText(lvl);
-        canvas.drawText(lvl, w - lvW - 24f, y0 + barH - 4, hudPaint);
-
-        // Частота тиков — из часов движка (Native.clock), а не константа:
-        // контент может задать свою tick_hz, и время на экране тогда врёт.
-        int hz = 60;
-        int[] clock = new int[3];
-        if (Native.clock(clock) == 0 && clock[2] > 0) {
-            hz = clock[2];
-        }
-        int secs = tick / Math.max(1, hz);
-        String time = String.format(java.util.Locale.US, "%d:%02d", secs / 60, secs % 60);
-        float tW = hudPaint.measureText(time);
-        canvas.drawText(time, w - tW - 24f, y1 + xpH, hudPaint);
+        canvas.restore();
+        hudPaint.setTextSize(34f);
     }
 
+    private static final String[] NOTICES={"","Двойной урон","Невидимость",
+            "Сферы собраны","Враги на экране уничтожены","Источник восстановил здоровье",
+            "Библиотека изучена","Склеп открыт","Дедлайн пройден"};
+
+    /** Временный статус обновления. */
     private volatile String statusText = "";
     private volatile long statusUntil;
 

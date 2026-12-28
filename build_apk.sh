@@ -6,7 +6,7 @@ set -euo pipefail
 SDK=${ANDROID_HOME:-/opt/android-sdk}
 BT="$SDK/build-tools/34.0.0"
 PLATFORM="$SDK/platforms/android-34/android.jar"
-PROJ=/root/projects/survivor
+PROJ=$(cd "$(dirname "$0")" && pwd)
 AND="$PROJ/android"
 BUILD="$PROJ/.android-build"
 PKG=com.wolf.survivor
@@ -64,6 +64,13 @@ MANIFEST="$BUILD/AndroidManifest.xml"
 sed -e "s/android:versionCode=\"[0-9]*\"/android:versionCode=\"$BUILD_NUM\"/" \
     -e "s/android:versionName=\"[^\"]*\"/android:versionName=\"0.$BUILD_NUM\"/" \
     "$AND/app/src/main/AndroidManifest.xml" > "$MANIFEST"
+# Изолированный тестовый APK с другим идентификатором и без сети.
+if [ "${PREVIEW:-0}" = "1" ]; then
+    sed -i -e 's/package="com.wolf.survivor"/package="com.wolf.survivor.preview"/' \
+        -e 's/android:name="\./android:name="com.wolf.survivor./' \
+        -e 's/com.wolf.survivor.updates/com.wolf.survivor.preview.updates/' \
+        -e '/<uses-permission/d' "$MANIFEST"
+fi
 grep -q "versionCode=\"$BUILD_NUM\"" "$MANIFEST" || { echo "версия не проставилась" >&2; exit 11; }
 echo "версия: $BUILD_NUM (0.$BUILD_NUM)"
 
@@ -77,6 +84,9 @@ sed -i "s|<string name=\"app_name\">[^<]*</string>|<string name=\"app_name\">Sur
     "$RES/values/strings.xml"
 grep -q "Survivor 0.$BUILD_NUM" "$RES/values/strings.xml" \
   || { echo "версия не попала в название" >&2; exit 13; }
+if [ "${PREVIEW:-0}" = "1" ]; then
+    sed -i "s/Survivor 0.$BUILD_NUM/Outworld · Испытания/" "$RES/values/strings.xml"
+fi
 
 # 1. Ресурсы: манифест + res -> бинарный APK-контейнер
 mkdir -p "$AND/app/src/main/res"
@@ -109,7 +119,7 @@ javac -source 8 -target 8 -encoding UTF-8 \
   -bootclasspath "$PLATFORM" \
   -classpath "$PLATFORM" \
   -d "$BUILD/classes" \
-  "${JAVA_SRC[@]}" 2>&1 | grep -vE 'bootstrap class path|source value 8|target value 8|deprecat' || true
+  "${JAVA_SRC[@]}"
 
 [ -d "$BUILD/classes/$PKG_PATH" ] || { echo "javac ничего не скомпилировал" >&2; exit 5; }
 

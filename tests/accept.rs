@@ -235,7 +235,7 @@ fn missing_effect_ref_stops_before_battle() {
 
 #[test]
 fn duplicate_addon_slime_exits_before_battle_either_order() {
-    let bin = std::env::var("CARGO_BIN_EXE_survivor").expect("нет бинарника теста");
+    let bin = env!("CARGO_BIN_EXE_survivor");
     let root = scratch("dup-addon");
     let left = root.join("left");
     let right = root.join("right");
@@ -267,7 +267,7 @@ fn duplicate_addon_slime_exits_before_battle_either_order() {
 
 #[test]
 fn two_different_keys_load_in_either_order() {
-    let bin = std::env::var("CARGO_BIN_EXE_survivor").expect("нет бинарника теста");
+    let bin = env!("CARGO_BIN_EXE_survivor");
     let root = scratch("two-keys");
     let left = root.join("left");
     let right = root.join("right");
@@ -305,7 +305,7 @@ fn two_different_keys_load_in_either_order() {
 
 #[test]
 fn slime_and_bat_files_load_in_either_order() {
-    let bin = std::env::var("CARGO_BIN_EXE_survivor").expect("нет бинарника теста");
+    let bin = env!("CARGO_BIN_EXE_survivor");
     let root = scratch("slime-bat");
     let slime = root.join("slime");
     let bat = root.join("bat");

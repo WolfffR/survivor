@@ -1,243 +1,59 @@
 {
   "mod": "base",
   "effects": [
-    {
-      "id": "slow",
-      "kind": "slow",
-      "factor": 0.5,
-      "ticks": 60
-    }
+    {"id": "slow", "kind": "slow", "factor": 0.5, "ticks": 60}
   ],
   "spells": [
-    {
-      "id": "bolt",
-      "trigger": {
-        "kind": "interval",
-        "every": 24
-      },
-      "effects": [
-        {
-          "kind": "damage",
-          "amount": 25
-        }
-      ],
-      "projectile": {
-        "speed": 12,
-        "ttl": 80
-      }
-    },
-    {
-      "id": "frost_ring",
-      "dormant": true,
-      "trigger": {
-        "kind": "interval",
-        "every": 96
-      },
-      "effects": [
-        {
-          "kind": "radial_freeze",
-          "amount": 5,
-          "radius": 85,
-          "ticks": 18
-        }
-      ]
-    },
-    {
-      "id": "ash_seal",
-      "dormant": true,
-      "trigger": {
-        "kind": "interval",
-        "every": 64
-      },
-      "effects": [
-        {
-          "kind": "drop_mine",
-          "amount": 25,
-          "radius": 54,
-          "ticks": 8
-        }
-      ]
-    },
-    {
-      "id": "fork_lightning",
-      "dormant": true,
-      "trigger": {
-        "kind": "interval",
-        "every": 48
-      },
-      "effects": [
-        {
-          "kind": "chain_hit",
-          "amount": 15,
-          "radius": 150,
-          "ticks": 3
-        }
-      ]
-    }
+    {"id": "bolt", "trigger": {"kind": "interval", "every": 24}, "effects": [{"kind": "damage", "amount": 25}], "projectile": {"speed": 12, "ttl": 80}, "name": "Искра", "perks": [{"name": "Пробой · луч сквозь строй", "every": 14, "effects": [{"kind": "beam", "amount": 85, "radius": 680}]}, {"name": "Осколки · взрыв при попадании", "every": 17, "effects": [{"kind": "blast", "amount": 90, "radius": 125}]}]},
+    {"id": "frost_ring", "dormant": true, "trigger": {"kind": "interval", "every": 96}, "effects": [{"kind": "radial_freeze", "amount": 24, "radius": 155, "ticks": 28}], "name": "Ледяное кольцо", "perks": [{"name": "Вьюга · частая заморозка", "every": 30, "effects": [{"kind": "radial_freeze", "amount": 55, "radius": 200, "ticks": 25}]}, {"name": "Ледоход · дальний ледяной вал", "every": 64, "effects": [{"kind": "halo", "amount": 165, "radius": 390}, {"kind": "radial_freeze", "amount": 65, "radius": 220, "ticks": 35}]}]},
+    {"id": "ash_seal", "dormant": true, "trigger": {"kind": "interval", "every": 64}, "effects": [{"kind": "drop_mine", "amount": 52, "radius": 136, "ticks": 5}], "name": "Пепельная печать", "perks": [{"name": "Порох · мгновенный подрыв цели", "every": 29, "effects": [{"kind": "blast", "amount": 150, "radius": 210}]}, {"name": "Ловушка · мина и ледяной круг", "every": 32, "effects": [{"kind": "drop_mine", "amount": 190, "radius": 230, "ticks": 2}, {"kind": "radial_freeze", "amount": 40, "radius": 130, "ticks": 9}]}]},
+    {"id": "fork_lightning", "dormant": true, "trigger": {"kind": "interval", "every": 48}, "effects": [{"kind": "chain_hit", "amount": 49, "radius": 270, "ticks": 5}], "name": "Цепная молния", "perks": [{"name": "Шторм · 12 скачков разряда", "every": 16, "effects": [{"kind": "chain_hit", "amount": 235, "radius": 420, "ticks": 12}]}, {"name": "Гром · удар с взрывом", "every": 24, "effects": [{"kind": "chain_hit", "amount": 120, "radius": 350, "ticks": 4}, {"kind": "blast", "amount": 95, "radius": 158}]}]},
+    {"id": "comet", "dormant": true, "trigger": {"kind": "interval", "every": 46}, "effects": [{"kind": "blast", "amount": 53, "radius": 128}], "name": "Падение кометы", "perks": [{"name": "Кратер · взрыв и мина под ногами", "every": 40, "effects": [{"kind": "blast", "amount": 160, "radius": 236}, {"kind": "drop_mine", "amount": 145, "radius": 165, "ticks": 4}]}, {"name": "Метеоры · частые малые взрывы", "every": 14, "effects": [{"kind": "blast", "amount": 119, "radius": 132}]}]},
+    {"id": "lance", "dormant": true, "trigger": {"kind": "interval", "every": 26}, "effects": [{"kind": "beam", "amount": 44, "radius": 620}], "name": "Копьё света", "perks": [{"name": "Призма · луч и поперечный крест", "every": 21, "effects": [{"kind": "beam", "amount": 148, "radius": 800}, {"kind": "cross", "amount": 98, "radius": 390}]}, {"name": "Расплав · луч взрывает цель", "every": 17, "effects": [{"kind": "beam", "amount": 120, "radius": 750}, {"kind": "blast", "amount": 85, "radius": 140}]}]},
+    {"id": "compass", "dormant": true, "trigger": {"kind": "interval", "every": 38}, "effects": [{"kind": "cross", "amount": 50, "radius": 380}], "name": "Роза ветров", "perks": [{"name": "Полюс · крест с ледяным ядром", "every": 26, "effects": [{"kind": "cross", "amount": 150, "radius": 640}, {"kind": "radial_freeze", "amount": 77, "radius": 150, "ticks": 15}]}, {"name": "Меридиан · крест и цепной ток", "every": 22, "effects": [{"kind": "cross", "amount": 120, "radius": 530}, {"kind": "chain_hit", "amount": 146, "radius": 220, "ticks": 6}]}]},
+    {"id": "eclipse", "dormant": true, "trigger": {"kind": "interval", "every": 42}, "effects": [{"kind": "halo", "amount": 57, "radius": 264}], "name": "Затмение", "perks": [{"name": "Корона · два кольца разом", "every": 28, "effects": [{"kind": "halo", "amount": 145, "radius": 365}, {"kind": "halo", "amount": 148, "radius": 185}]}, {"name": "Чёрное солнце · взрыв в центре", "every": 33, "effects": [{"kind": "halo", "amount": 154, "radius": 356}, {"kind": "blast", "amount": 132, "radius": 210}]}]},
+    {"id": "scythe", "dormant": true, "trigger": {"kind": "interval", "every": 24}, "effects": [{"kind": "cone", "amount": 43, "radius": 290}], "name": "Коса тумана", "perks": [{"name": "Жатва · взмах и круговой удар", "every": 19, "effects": [{"kind": "cone", "amount": 128, "radius": 410}, {"kind": "halo", "amount": 122, "radius": 230}]}, {"name": "Стужа · взмах с заморозкой", "every": 23, "effects": [{"kind": "cone", "amount": 150, "radius": 450}, {"kind": "radial_freeze", "amount": 71, "radius": 186, "ticks": 20}]}]}
   ],
   "enemies": [
-    {
-      "id": "slime",
-      "hp": 25,
-      "speed": 2,
-      "damage": 2,
-      "contact_every": 75,
-      "xp": 2,
-      "drop": {
-        "table": "base:common",
-        "chance": 180
-      }
-    }
+    {"id": "slime", "hp": 25, "speed": 4, "damage": 2, "contact_every": 75, "xp": 2, "drop": {"table": "base:common", "chance": 180}, "radius": 19},
+    {"id": "wisp", "hp": 16, "speed": 6, "damage": 1, "contact_every": 75, "xp": 2, "drop": {"table": "base:common", "chance": 180}, "radius": 11},
+    {"id": "brute", "hp": 70, "speed": 2, "damage": 4, "contact_every": 75, "xp": 2, "drop": {"table": "base:common", "chance": 180}, "radius": 34},
+    {"id": "reaper", "hp": 160, "speed": 3, "damage": 4, "contact_every": 75, "xp": 2, "drop": {"table": "base:common", "chance": 180}, "radius": 24},
+    {"id": "titan", "hp": 380, "speed": 1, "damage": 6, "contact_every": 75, "xp": 2, "drop": {"table": "base:common", "chance": 180}, "radius": 43}
   ],
   "waves": [
-    {
-      "id": "w1",
-      "at": 60,
-      "every": 70,
-      "bursts": 20,
-      "spawns": [
-        {
-          "enemy": "base:slime",
-          "count": 2
-        }
-      ]
-    },
-    {
-      "id": "w2",
-      "at": 1500,
-      "every": 55,
-      "bursts": 25,
-      "spawns": [
-        {
-          "enemy": "base:slime",
-          "count": 3
-        }
-      ]
-    },
-    {
-      "id": "w3",
-      "at": 3000,
-      "every": 45,
-      "bursts": 30,
-      "spawns": [
-        {
-          "enemy": "base:slime",
-          "count": 5
-        }
-      ]
-    },
-    {
-      "id": "w4",
-      "at": 4800,
-      "every": 40,
-      "bursts": 40,
-      "spawns": [
-        {
-          "enemy": "base:slime",
-          "count": 7
-        }
-      ]
-    }
+    {"id": "w1", "at": 60, "every": 50, "bursts": 30, "spawns": [{"enemy": "base:slime", "count": 2}]},
+    {"id": "w2", "at": 1560, "every": 40, "bursts": 45, "spawns": [{"enemy": "base:slime", "count": 2}, {"enemy": "base:wisp", "count": 2}]},
+    {"id": "w3", "at": 3360, "every": 35, "bursts": 60, "spawns": [{"enemy": "base:wisp", "count": 2}, {"enemy": "base:slime", "count": 3}, {"enemy": "base:brute", "count": 1}]},
+    {"id": "w4", "at": 5460, "every": 32, "bursts": 1, "spawns": [{"enemy": "base:slime", "count": 4}, {"enemy": "base:wisp", "count": 2}, {"enemy": "base:brute", "count": 2}], "repeat": true},
+    {"id": "siege", "at": 12, "every": 12, "bursts": 1, "spawns": [{"enemy": "base:reaper", "count": 13}, {"enemy": "base:titan", "count": 3}], "deadline": true}
   ],
   "upgrades": [
-    {
-      "id": "sharp",
-      "effects": [
-        {
-          "kind": "add_damage",
-          "amount": 5
-        }
-      ]
-    },
-    {
-      "id": "vital",
-      "effects": [
-        {
-          "kind": "add_hp",
-          "amount": 20
-        }
-      ]
-    },
-    {
-      "id": "wide",
-      "effects": [
-        {
-          "kind": "add_radius",
-          "amount": 3
-        }
-      ]
-    },
-    {
-      "id": "volley",
-      "effects": [
-        {
-          "kind": "add_shots",
-          "amount": 1
-        }
-      ]
-    },
-    {
-      "id": "rapid",
-      "effects": [
-        {
-          "kind": "add_interval",
-          "amount": -5
-        }
-      ]
-    },
-    {
-      "id": "brute",
-      "effects": [
-        {
-          "kind": "add_damage",
-          "amount": 8
-        },
-        {
-          "kind": "add_hp",
-          "amount": 10
-        }
-      ]
-    },
-    {
-      "id": "magic_frost",
-      "name": "Ледяное кольцо",
-      "effects": [
-        {
-          "kind": "grant_spell",
-          "spell": "base:frost_ring"
-        }
-      ]
-    },
-    {
-      "id": "magic_ash",
-      "name": "Пепельная печать",
-      "effects": [
-        {
-          "kind": "grant_spell",
-          "spell": "base:ash_seal"
-        }
-      ]
-    },
-    {
-      "id": "magic_chain",
-      "name": "Цепная молния",
-      "effects": [
-        {
-          "kind": "grant_spell",
-          "spell": "base:fork_lightning"
-        }
-      ]
-    }
+    {"id": "sharp", "effects": [{"kind": "add_damage", "amount": 5}]},
+    {"id": "vital", "effects": [{"kind": "add_hp", "amount": 20}]},
+    {"id": "wide", "effects": [{"kind": "add_radius", "amount": 3}]},
+    {"id": "volley", "effects": [{"kind": "add_shots", "amount": 1}]},
+    {"id": "rapid", "effects": [{"kind": "add_interval", "amount": -5}]},
+    {"id": "brute", "effects": [{"kind": "add_damage", "amount": 8}, {"kind": "add_hp", "amount": 10}]},
+    {"id": "magic_frost", "name": "Ледяное кольцо", "effects": [{"kind": "grant_spell", "spell": "base:frost_ring"}]},
+    {"id": "magic_ash", "name": "Пепельная печать", "effects": [{"kind": "grant_spell", "spell": "base:ash_seal"}]},
+    {"id": "magic_chain", "name": "Цепная молния", "effects": [{"kind": "grant_spell", "spell": "base:fork_lightning"}]},
+    {"id": "magic_bolt", "effects": [{"kind": "grant_spell", "spell": "base:bolt"}]},
+    {"id": "magic_comet", "effects": [{"kind": "grant_spell", "spell": "base:comet"}]},
+    {"id": "magic_lance", "effects": [{"kind": "grant_spell", "spell": "base:lance"}]},
+    {"id": "magic_compass", "effects": [{"kind": "grant_spell", "spell": "base:compass"}]},
+    {"id": "magic_eclipse", "effects": [{"kind": "grant_spell", "spell": "base:eclipse"}]},
+    {"id": "magic_scythe", "effects": [{"kind": "grant_spell", "spell": "base:scythe"}]}
   ],
   "hero": {
     "hp": 250,
-    "speed": 4
+    "speed": 5
   },
   "look": {
     "bg": [
-      12,
-      12,
-      16
+      20,
+      22,
+      25
     ],
     "grid_step": 64,
     "grid_color": [
@@ -246,50 +62,24 @@
       118
     ],
     "hero_color": [
-      80,
-      200,
-      255
+      240,
+      230,
+      200
     ],
     "enemy_color": [
-      230,
-      80,
-      70
+      168,
+      48,
+      48
     ],
     "shot_color": [
       255,
-      238,
-      124
+      212,
+      112
     ],
     "hero_radius": 16,
     "enemy_radius": 21,
     "shot_radius": 8,
-    "debug_spawn_x": 0,
-    "enemy_sprite": [
-      "...**..............**...",
-      "...**..............**...",
-      "...****..........****...",
-      "...****..........****...",
-      "....*****......*****....",
-      "....*****......*****....",
-      ".....**************.....",
-      ".....**************.....",
-      "...******************...",
-      "...******************...",
-      "..***....******....***..",
-      "..***....******....***..",
-      "...******************...",
-      "...******************...",
-      "....****************....",
-      "....****************....",
-      "..********************..",
-      "..********************..",
-      "..****..********..****..",
-      "..****..********..****..",
-      ".****....******....****.",
-      ".****....******....****.",
-      "***.......****.......***",
-      "***.......****.......***"
-    ]
+    "debug_spawn_x": 0
   },
   "limits": {
     "camera_zoom": 1.0,
@@ -297,121 +87,136 @@
     "choice_every": 300,
     "spawn_inner": 500,
     "spawn_outer": 700,
-    "contact_damage_cap": 2,
+    "contact_damage_cap": 4,
     "contact_guard_ticks": 90,
-    "pickup_radius": 150
+    "pickup_radius": 165,
+    "deadline_seconds": 180,
+    "deadline_kills": 3500,
+    "arena_radius": 270,
+    "orb_chance": 5,
+    "orb_xp_percent": 30,
+    "max_alive": 340,
+    "choice_count": 4
   },
   "levels": [
-    {
-      "id": "l60",
-      "at": 120,
-      "effects": [
-        {
-          "kind": "add_damage",
-          "amount": 3
-        }
-      ]
-    },
-    {
-      "id": "l180",
-      "at": 240,
-      "effects": [
-        {
-          "kind": "add_hp",
-          "amount": 25
-        }
-      ]
-    },
-    {
-      "id": "l400",
-      "at": 360,
-      "effects": [
-        {
-          "kind": "add_damage",
-          "amount": 5
-        }
-      ]
-    },
-    {
-      "id": "l800",
-      "at": 500,
-      "effects": [
-        {
-          "kind": "add_shots",
-          "amount": 1
-        }
-      ]
-    },
-    {
-      "id": "l1500",
-      "at": 640,
-      "effects": [
-        {
-          "kind": "add_hp",
-          "amount": 40
-        }
-      ]
-    },
-    {
-      "id": "l2600",
-      "at": 780,
-      "effects": [
-        {
-          "kind": "add_damage",
-          "amount": 8
-        }
-      ]
-    }
+    {"id": "l1", "at": 1, "effects": []},
+    {"id": "l2", "at": 2, "effects": []},
+    {"id": "l3", "at": 3, "effects": []},
+    {"id": "l4", "at": 4, "effects": []},
+    {"id": "l5", "at": 6, "effects": []},
+    {"id": "l6", "at": 8, "effects": []},
+    {"id": "l7", "at": 10, "effects": []},
+    {"id": "l8", "at": 12, "effects": []},
+    {"id": "l9", "at": 14, "effects": []},
+    {"id": "l10", "at": 17, "effects": []},
+    {"id": "l11", "at": 20, "effects": []},
+    {"id": "l12", "at": 23, "effects": []},
+    {"id": "l13", "at": 26, "effects": []},
+    {"id": "l14", "at": 29, "effects": []},
+    {"id": "l15", "at": 33, "effects": []},
+    {"id": "l16", "at": 37, "effects": []},
+    {"id": "l17", "at": 41, "effects": []},
+    {"id": "l18", "at": 45, "effects": []},
+    {"id": "l19", "at": 49, "effects": []},
+    {"id": "l20", "at": 54, "effects": []},
+    {"id": "l21", "at": 59, "effects": []},
+    {"id": "l22", "at": 64, "effects": []},
+    {"id": "l23", "at": 69, "effects": []},
+    {"id": "l24", "at": 74, "effects": []},
+    {"id": "l25", "at": 80, "effects": []},
+    {"id": "l26", "at": 86, "effects": []},
+    {"id": "l27", "at": 92, "effects": []},
+    {"id": "l28", "at": 98, "effects": []},
+    {"id": "l29", "at": 104, "effects": []},
+    {"id": "l30", "at": 111, "effects": []},
+    {"id": "l31", "at": 118, "effects": []},
+    {"id": "l32", "at": 125, "effects": []},
+    {"id": "l33", "at": 132, "effects": []},
+    {"id": "l34", "at": 139, "effects": []},
+    {"id": "l35", "at": 147, "effects": []},
+    {"id": "l36", "at": 155, "effects": []},
+    {"id": "l37", "at": 163, "effects": []},
+    {"id": "l38", "at": 171, "effects": []},
+    {"id": "l39", "at": 179, "effects": []},
+    {"id": "l40", "at": 188, "effects": []},
+    {"id": "l41", "at": 197, "effects": []},
+    {"id": "l42", "at": 206, "effects": []},
+    {"id": "l43", "at": 215, "effects": []},
+    {"id": "l44", "at": 224, "effects": []},
+    {"id": "l45", "at": 234, "effects": []},
+    {"id": "l46", "at": 244, "effects": []},
+    {"id": "l47", "at": 254, "effects": []},
+    {"id": "l48", "at": 264, "effects": []},
+    {"id": "l49", "at": 274, "effects": []},
+    {"id": "l50", "at": 285, "effects": []},
+    {"id": "l51", "at": 296, "effects": []},
+    {"id": "l52", "at": 307, "effects": []},
+    {"id": "l53", "at": 318, "effects": []},
+    {"id": "l54", "at": 329, "effects": []},
+    {"id": "l55", "at": 341, "effects": []},
+    {"id": "l56", "at": 353, "effects": []},
+    {"id": "l57", "at": 365, "effects": []},
+    {"id": "l58", "at": 377, "effects": []},
+    {"id": "l59", "at": 389, "effects": []},
+    {"id": "l60", "at": 402, "effects": []},
+    {"id": "l61", "at": 415, "effects": []},
+    {"id": "l62", "at": 428, "effects": []},
+    {"id": "l63", "at": 441, "effects": []},
+    {"id": "l64", "at": 454, "effects": []},
+    {"id": "l65", "at": 468, "effects": []},
+    {"id": "l66", "at": 482, "effects": []},
+    {"id": "l67", "at": 496, "effects": []},
+    {"id": "l68", "at": 510, "effects": []},
+    {"id": "l69", "at": 524, "effects": []},
+    {"id": "l70", "at": 539, "effects": []},
+    {"id": "l71", "at": 554, "effects": []},
+    {"id": "l72", "at": 569, "effects": []},
+    {"id": "l73", "at": 584, "effects": []},
+    {"id": "l74", "at": 599, "effects": []},
+    {"id": "l75", "at": 615, "effects": []},
+    {"id": "l76", "at": 631, "effects": []},
+    {"id": "l77", "at": 647, "effects": []},
+    {"id": "l78", "at": 663, "effects": []},
+    {"id": "l79", "at": 679, "effects": []},
+    {"id": "l80", "at": 695, "effects": []},
+    {"id": "l81", "at": 711, "effects": []},
+    {"id": "l82", "at": 727, "effects": []},
+    {"id": "l83", "at": 743, "effects": []},
+    {"id": "l84", "at": 759, "effects": []},
+    {"id": "l85", "at": 775, "effects": []},
+    {"id": "l86", "at": 791, "effects": []},
+    {"id": "l87", "at": 807, "effects": []},
+    {"id": "l88", "at": 823, "effects": []},
+    {"id": "l89", "at": 839, "effects": []},
+    {"id": "l90", "at": 855, "effects": []},
+    {"id": "l91", "at": 871, "effects": []},
+    {"id": "l92", "at": 887, "effects": []},
+    {"id": "l93", "at": 903, "effects": []},
+    {"id": "l94", "at": 919, "effects": []},
+    {"id": "l95", "at": 935, "effects": []},
+    {"id": "l96", "at": 951, "effects": []},
+    {"id": "l97", "at": 967, "effects": []},
+    {"id": "l98", "at": 983, "effects": []},
+    {"id": "l99", "at": 999, "effects": []},
+    {"id": "l100", "at": 1015, "effects": []},
+    {"id": "l101", "at": 1031, "effects": []},
+    {"id": "l102", "at": 1047, "effects": []},
+    {"id": "l103", "at": 1063, "effects": []},
+    {"id": "l104", "at": 1079, "effects": []},
+    {"id": "l105", "at": 1095, "effects": []},
+    {"id": "l106", "at": 1111, "effects": []},
+    {"id": "l107", "at": 1127, "effects": []},
+    {"id": "l108", "at": 1143, "effects": []},
+    {"id": "l109", "at": 1159, "effects": []},
+    {"id": "l110", "at": 1175, "effects": []}
   ],
   "items": [
-    {
-      "id": "stone",
-      "max_stacks": 5,
-      "effects": [
-        {
-          "kind": "add_damage",
-          "amount": 3
-        }
-      ]
-    },
-    {
-      "id": "heart",
-      "max_stacks": 4,
-      "effects": [
-        {
-          "kind": "add_hp",
-          "amount": 15
-        }
-      ]
-    },
-    {
-      "id": "eye",
-      "max_stacks": 3,
-      "effects": [
-        {
-          "kind": "add_shots",
-          "amount": 1
-        }
-      ]
-    }
+    {"id": "stone", "max_stacks": 5, "effects": [{"kind": "add_damage", "amount": 3}]},
+    {"id": "heart", "max_stacks": 4, "effects": [{"kind": "add_hp", "amount": 15}]},
+    {"id": "eye", "max_stacks": 3, "effects": [{"kind": "add_shots", "amount": 1}]}
   ],
   "loot": [
-    {
-      "id": "common",
-      "entries": [
-        {
-          "item": "base:stone",
-          "weight": 40
-        },
-        {
-          "item": "base:heart",
-          "weight": 30
-        },
-        {
-          "item": "base:eye",
-          "weight": 8
-        }
-      ]
-    }
-  ]
+    {"id": "common", "entries": [{"item": "base:stone", "weight": 40}, {"item": "base:heart", "weight": 30}, {"item": "base:eye", "weight": 8}]}
+  ],
+  "seed": 41593
 }

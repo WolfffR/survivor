@@ -36,6 +36,7 @@ impl Battle {
             };
             let have = self.inventory.stacks(&key);
             if have >= def.max_stacks {
+                if self.period()>0 {self.world.despawn(e).ok();}
                 // Потолок: предмет остаётся лежать, эффект НЕ применяется.
                 continue;
             }
@@ -79,12 +80,17 @@ impl Battle {
     }
 
     pub(super) fn collect_orbs(&mut self) -> Result<(), PlayError> {
+        self.take_orbs(false)
+    }
+
+    pub(super) fn take_orbs(&mut self, screen:bool) -> Result<(), PlayError> {
         let (hx, hy) = self.hero_pos();
         let orbs: Vec<(Entity, i32)> = self
             .world
             .query::<(&Xp, &Pos)>()
             .iter()
             .filter(|(_, (_, pos))| {
+                if screen {return self.visible(pos.x,pos.y);}
                 (pos.x - hx).abs() <= self.limits.pickup_radius
                     && (pos.y - hy).abs() <= self.limits.pickup_radius
             })
@@ -93,7 +99,10 @@ impl Battle {
         if orbs.is_empty() {
             return Ok(());
         }
-        let total: i32 = orbs.iter().map(|(_, v)| *v).sum();
+        let raw:i64 = orbs.iter().map(|(_, v)| *v as i64).sum();
+        let scaled=raw*self.limits.orb_xp_percent as i64+self.run_state.fraction;
+        self.run_state.fraction=scaled%100;
+        let total=(scaled/100) as i32;
         for (e, _) in &orbs {
             self.world.despawn(*e).ok();
         }
@@ -151,6 +160,12 @@ impl Battle {
     /// потока случайности с ключом (сид, "chestpos", номер сундука), поэтому
     /// добавление врагов или выстрелов не сдвигает позиции сундуков.
     pub(super) fn spawn_due_chests(&mut self) {
+        // После первого цикла продолжаем выдачу сундуков в исследовании.
+        if self.period()>0 && self.chest_next==self.chest_ticks.len() && self.tick%self.period()==0 {
+            let period=self.period();
+            for t in &mut self.chest_ticks {*t=t.saturating_add(period);}
+            self.chest_next=0;
+        }
         // Выставить те, чей тик пришёл.
         while self.chest_next < self.chest_ticks.len()
             && self.tick >= self.chest_ticks[self.chest_next]
@@ -196,6 +211,7 @@ impl Battle {
         }
         for (e, xp) in taken {
             self.world.despawn(e).ok();
+            if self.period()>0 {self.run_state.chests+=1; continue;}
             self.note(format!("тик {}: сундук открыт, опыт {xp}", self.tick));
             self.events.push(Ev::Pickup { xp });
             // Опыт через штатный путь: уровни и выбор улучшения.
@@ -220,6 +236,7 @@ impl Battle {
         }
         mines.sort_by_key(|(e, _, _, _, _)| e.to_bits().get());
         for (me, mx, my, blast, damage) in mines {
+            let damage=self.damage(damage);
             // Просрочена — убрать.
             let (arm_at, die_at) = match self.world.get::<&Mine>(me) {
                 Ok(m) => (m.arm_at, m.die_at),
@@ -250,6 +267,7 @@ impl Battle {
                 continue;
             }
             // Взрыв: урон всем в радиусе blast.
+            self.flash((mx,my),blast);
             let b2 = (blast as i128) * (blast as i128);
             let mut hits = 0;
             let mut victims: Vec<Entity> = Vec::new();
@@ -319,17 +337,21 @@ impl Battle {
                 .get(&key)
                 .map(|d| d.xp)
                 .unwrap_or(1);
-            self.world.spawn((Pos { x, y }, Xp { value: xp_value }));
+            if sub_seed(self.seed,"orb",self.run_state.kills)%100 < self.limits.orb_chance as u64 {
+                self.world.spawn((Pos { x, y }, Xp { value: xp_value }));
+            }
             // Номер убийства растёт ВСЕГДА, даже если дропа нет: иначе
             // следующий враг с дропом получит чужой номер и сид поедет.
-            let kill_no = self.kill_index;
-            self.kill_index += 1;
+            let kill_no = self.run_state.kills;
+            self.run_state.kills += 1;
             let drop_def = self.enemies.get(&key).and_then(|d| d.drop.clone());
             match crate::items::enemy_drop(drop_def.as_ref(), &self.loot_tables, self.seed, kill_no) {
                 Ok(Some(item)) => {
+                    if self.period()==0 || self.items.get(&item).is_some_and(|d|self.inventory.stacks(&item)<d.max_stacks) {
                     self.world.spawn((Pos { x, y }, ItemDrop { key: item.clone() }));
                     self.note(format!("тик {}: выпал предмет {item}", self.tick));
                     self.events.push(Ev::ItemDropped { item });
+                    }
                 }
                 Ok(None) => {}
                 Err(e) => {
@@ -354,7 +376,7 @@ impl Battle {
                     "в сейве уровень {level}, а ступеней в контенте {}",
                     self.levels.len()
                 ),
-                key: "snap.level".into(),
+                key: "save.level".into(),
             });
         }
         self.xp = xp;

@@ -48,6 +48,9 @@ pub(super) fn parse_one_effect(ef: &Value, file: &str, key: &str, i: usize) -> R
     } else {
         0
     };
+    if matches!(kind.as_str(), "blast" | "beam" | "cross" | "halo" | "cone") && radius == 0 {
+        return Err(err(file, key, "магии нужен radius"));
+    }
     if rule.needs_factor && (ticks <= 0 || factor_milli <= 0) {
         return Err(err(
             file,
@@ -207,7 +210,24 @@ pub(super) fn parse_trigger(item: &Value, file: &str, key: &str) -> Result<Trigg
 
 pub(super) fn parse_spell(item: &Value, file: &str, mod_id: &str, index: usize) -> Result<Spell, LoadError> {
     let key = key_of(item, file, mod_id, index)?;
+    let mut perks = Vec::new();
+    if let Some(list) = item.get("perks") {
+        for p in list.as_array().ok_or_else(|| err(file, &key, "perks должен быть массивом"))? {
+            let name = p["name"].as_str().filter(|s| !s.is_empty())
+                .ok_or_else(|| err(file, &key, "нет названия перка"))?;
+            let every = p["every"].as_u64().filter(|n| (1..=u32::MAX as u64).contains(n))
+                .ok_or_else(|| err(file, &key, "неверный интервал перка"))?;
+            let effects = parse_effects(p, file, &key)?;
+            if effects.is_empty() || effects.iter().any(|e| e.kind.starts_with("add_") || e.kind == "grant_spell") {
+                return Err(err(file, &key, "перку нужны боевые эффекты"));
+            }
+            perks.push(Perk { name: name.into(), every: every as u32, effects });
+        }
+        if perks.len() != 2 { return Err(err(file, &key, "нужны два перка")); }
+    }
     Ok(Spell {
+        name: item["name"].as_str().unwrap_or(&key).into(),
+        perks,
         trigger: parse_trigger(item, file, &key)?,
         effects: parse_effects(item, file, &key)?,
         projectile: parse_projectile(item, file, &key)?,
@@ -298,7 +318,10 @@ pub(super) fn parse_enemy(item: &Value, file: &str, mod_id: &str, index: usize) 
     }
     let brain = parse_brain(item, file, &key)?;
     let drop = parse_drop(item, file, &key)?;
+    let radius = item.get("radius").map(|v| v.as_i64().filter(|r| (1..=256).contains(r))
+        .map(|r| r as i32).ok_or_else(|| err(file, &key, "radius вне 1..256"))).transpose()?;
     Ok(EnemyDef {
+        radius,
         key,
         file: file.to_string(),
         hp,
@@ -396,7 +419,13 @@ pub(super) fn parse_wave(
     if total > limits_max_spawn.saturating_mul(limits_max_spawn) {
         return Err(err(file, &key, format!("поток просит {total} врагов, это больше пула")));
     }
+    let deadline = item["deadline"].as_bool().unwrap_or(false);
+    let repeat = item["repeat"].as_bool().unwrap_or(false);
+    if (deadline || repeat) && (every.is_none() || deadline && repeat) {
+        return Err(err(file, &key, "поток требует every и ровно один режим"));
+    }
     Ok(Wave {
+        deadline, repeat,
         key,
         file: file.to_string(),
         spawns,

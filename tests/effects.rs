@@ -49,7 +49,7 @@ fn effect_rules_match_the_apply_registry() {
         // Без этого загрузчик их законно отвергает, и тест падал бы не из-за
         // отсутствия обработчика, а из-за неполного образца.
         let effects = match (r.needs_amount, r.needs_factor) {
-            (true, _) if r.kind == "radial_freeze" || r.kind == "drop_mine" || r.kind == "chain_hit" => {
+            (true, _) if matches!(r.kind, "radial_freeze" | "drop_mine" | "chain_hit" | "blast" | "halo" | "cone" | "beam" | "cross") => {
                 format!(r#"{{"kind":"{}","amount":1,"radius":50,"ticks":3}}"#, r.kind)
             }
             (true, _) => format!(r#"{{"kind":"{}","amount":1}}"#, r.kind),

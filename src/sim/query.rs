@@ -33,6 +33,19 @@ impl Battle {
 
     pub fn tick(&self) -> u32 { self.tick }
 
+    pub(crate) fn bodies(&self)->Vec<(i32,i32,i32)>{
+        self.world.query::<(&Tag,&Hp,&Pos)>().iter()
+            .filter(|(_,(_,hp,_))|hp.cur>0)
+            .map(|(_,(tag,_,p))|(p.x,p.y,tag.radius)).collect()
+    }
+    pub(crate) fn markers(&self)->Vec<(i32,i32,u8)>{
+        let mut v=Vec::new();
+        for (_, (p,_)) in self.world.query::<(&Pos,&Xp)>().iter() {v.push((p.x,p.y,0));}
+        for (_, (p,_)) in self.world.query::<(&Pos,&ItemDrop)>().iter() {v.push((p.x,p.y,1));}
+        for (_, (p,_)) in self.world.query::<(&Pos,&Mine)>().iter() {v.push((p.x,p.y,2));}
+        v
+    }
+
     pub fn orb_count(&self) -> usize {
         self.world.query::<&Xp>().iter().count()
     }
@@ -101,6 +114,7 @@ impl Battle {
         // Подпись собирается из эффектов улучшения: «урон +5», «скорость +3».
         // Ключ `mod:id` игроку показывать нельзя, а отдельного поля-названия
         // в контенте нет. Нет эффектов — показываем имя без мода.
+        if let Some(label)=self.special_label(key) {return label;}
         if let Some(up) = self.upgrades.get(key) {
             let parts: Vec<String> = up
                 .effects
